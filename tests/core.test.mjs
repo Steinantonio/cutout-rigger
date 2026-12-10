@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 
-import { ID, T, R, S, mul, invLin, nearEquiv, boneWorldTRS, localChannelsFromWorld, EASE } from "../src/core/math.js";
+import { ID, T, R, S, mul, apply, invLin, nearEquiv, boneWorldTRS, localChannelsFromWorld, EASE } from "../src/core/math.js";
 import { normalizeProject, createModelFromParts, createStarterProject } from "../src/core/schema.js";
 import {
   worldMatrices,
@@ -16,10 +16,14 @@ import {
   spreadOffsetForBone,
   spinsOf,
   neighbourR,
+  boneFxFilter,
+  calibrateBoneFromGripTip,
 } from "../src/core/pose.js";
 import { findAlphaIslands } from "../src/io/slicer.js";
 import { buildRigPack, importFromFiles } from "../src/io/storage.js";
 import { extractJsonFromReply, validateClipPatch, validateHierarchyPatch } from "../src/io/ai-assist.js";
+import { quantizeTime, getChainForBone, solveTwoBoneIK, computeFloorPinDeltaY } from "../src/core/ik.js";
+import { computeSheetLayout, buildRuntimeJson, buildDragonBonesJson, renderSpritesheet } from "../src/io/exporters.js";
 
 test("math edge cases: singular invLin, nearEquiv, zero-scale localChannelsFromWorld, EASE endpoints", () => {
   const sing = invLin([0, 0, 0, 0, 5, 6], 10, 20);
@@ -292,4 +296,251 @@ test("local AI assist JSON extraction & strict clip/hierarchy patch validation",
   const headUpd = hPatch.find(u => u.bone === "head");
   assert.equal(headUpd.z, 20);
   assert.equal(headUpd.flip, true);
+});
+
+test("rig-seed.json pre-wired rig normalizes creature name, frame export, groups & ignores previews", async () => {
+  const seed = {
+    creature: "skeleton-knight",
+    frame: { size: 1024, groundY: 975, figureH: 560 },
+    bones: {
+      root: { parent: null, img: null, pivot: [0, 0], pos: [514, 679], rest: { r: 0, s: 0.3 }, z: 0 },
+      torso: { parent: "root", img: "torso", pivot: [100, 100], pos: [0, 0], rest: { r: 0, s: 1 }, z: 5 },
+      upperArmL: { parent: "torso", img: "upperArmB", pivot: [20, 20], pos: [60, 20], rest: { r: -8, s: 1 }, z: 2, flip: true },
+      upperArmR: { parent: "torso", img: "upperArmA", pivot: [20, 20], pos: [10, 20], rest: { r: 4, s: 1 }, z: 6 },
+    },
+  };
+  const fakeJson = (name, obj, rel = name) => ({
+    name,
+    webkitRelativePath: rel,
+    type: "application/json",
+    text: async () => JSON.stringify(obj),
+  });
+  const res = await importFromFiles([
+    fakeJson("cut.json", { torso: [0, 0, 10, 10] }, "skeleton-knight/cut.json"),
+    fakeJson("rig-seed.json", seed, "skeleton-knight/rig-seed.json"),
+    { name: "assembled.png", webkitRelativePath: "skeleton-knight/previews/assembled.png", type: "image/png" },
+  ]);
+  assert.equal(res.mode, "project");
+  assert.equal(res.name, "skeleton-knight");
+  assert.equal(res.model.meta.export.groundY, 975);
+  assert.equal(res.model.bones.upperArmL.flip, true);
+  assert.deepEqual(res.model.meta.swapPairs, [["upperArmL", "upperArmR"]]);
+  assert.ok(res.model.anims.idle);
+  assert.equal(res.assets.assembled, undefined);
+});
+
+test("Wave 3: 2-Bone IK solver lands end-effector on target (<0.5px error) & detects chains", () => {
+  const m = createStarterProject();
+  const sizes = { pelvis: [120, 84], torso: [140, 164], head: [108, 114], upperArm: [48, 124], forearm: [42, 122], femur: [52, 136], shin: [48, 142], blade: [44, 174] };
+  const W0 = worldMatrices(m, {});
+
+  // 3-link end-effector chain (upperArmR -> forearmR -> blade)
+  const armChain = getChainForBone(m, "blade", W0, sizes);
+  assert.equal(armChain.upper, "upperArmR");
+  assert.equal(armChain.mid, "forearmR");
+  assert.equal(armChain.tip, "blade");
+
+  // 2-link leg chain (femurR -> shinR)
+  const legChain = getChainForBone(m, "shinR", W0, sizes);
+  assert.equal(legChain.upper, "femurR");
+  assert.equal(legChain.mid, "shinR");
+
+  // Body anchors have no IK chain
+  assert.equal(getChainForBone(m, "torso", W0, sizes), null);
+  assert.equal(getChainForBone(m, "root", W0, sizes), null);
+
+  // Solve IK for both bend directions and verify world end-effector reaches target
+  const upperPos = apply(W0[armChain.upper], m.bones[armChain.upper].pivot[0], m.bones[armChain.upper].pivot[1]);
+  const midPos = apply(W0[armChain.mid], m.bones[armChain.mid].pivot[0], m.bones[armChain.mid].pivot[1]);
+  const endPos = apply(W0[armChain.tip], armChain.endLocal[0], armChain.endLocal[1]);
+  const target = [upperPos[0] - 85, upperPos[1] + 95];
+
+  for (const flipBend of [false, true]) {
+    const { dUpperDeg, dMidDeg } = solveTwoBoneIK(upperPos, midPos, endPos, target, { flipBend });
+    assert.ok(Number.isFinite(dUpperDeg) && Number.isFinite(dMidDeg));
+    const poseBones = {
+      [armChain.upper]: { r: dUpperDeg },
+      [armChain.mid]: { r: dMidDeg },
+    };
+    const W1 = worldMatrices(m, poseBones);
+    const actualEnd = apply(W1[armChain.tip], armChain.endLocal[0], armChain.endLocal[1]);
+    const err = Math.hypot(actualEnd[0] - target[0], actualEnd[1] - target[1]);
+    assert.ok(err < 0.5, `IK error too large (${err}px) for flipBend=${flipBend}`);
+  }
+});
+
+test("Wave 3: Floor Pin deltaY aligns lowest foot to floor & quantizeTime steps FPS cleanly", () => {
+  const m = createStarterProject();
+  const sizes = { pelvis: [120, 84], torso: [140, 164], head: [108, 114], upperArm: [48, 124], forearm: [42, 122], femur: [52, 136], shin: [48, 142], blade: [44, 174] };
+  const { floor } = computeRestMetrics(m, sizes);
+  const lifted = { root: { y: -45 } };
+  const dy = computeFloorPinDeltaY(m, lifted, floor, sizes);
+  assert.ok(Math.abs(dy - 43) < 3, `Expected floor pin dy near +43..45, got ${dy}`);
+
+  assert.equal(quantizeTime(0.37, 0, 1, false), 0.37);
+  assert.ok(Math.abs(quantizeTime(0.37, 10, 1, false) - 0.3) < 1e-6);
+  assert.ok(Math.abs(quantizeTime(1.26, 10, 1, true) - 0.2) < 1e-6);
+});
+
+test("Wave 4: Spritesheet layout, Runtime JSON, DragonBones 5.5 subset & PWA manifest", () => {
+  const m = createStarterProject();
+  const sizes = { pelvis: [120, 84], torso: [140, 164], head: [108, 114], upperArm: [48, 124], forearm: [42, 122], femur: [52, 136], shin: [48, 142], blade: [44, 174] };
+
+  const strip = computeSheetLayout(8, 256, "strip");
+  assert.equal(strip.width, 2048);
+  assert.equal(strip.height, 256);
+  assert.equal(strip.rects.length, 8);
+
+  const grid = computeSheetLayout(6, 256, "grid");
+  assert.equal(grid.cols, 3);
+  assert.equal(grid.rows, 2);
+  assert.equal(grid.rects[5].x, 512);
+  assert.equal(grid.rects[5].y, 256);
+
+  const rt = buildRuntimeJson(m);
+  assert.equal(rt.format, "cutout-runtime-v1");
+  assert.ok(rt.bones.torso && rt.anims.idle && rt.anims.dead.physics);
+
+  const db = buildDragonBonesJson(m, sizes, 24);
+  assert.equal(db.version, "5.5");
+  assert.equal(db.armature.length, 1);
+  assert.equal(db.armature[0].bone[0].name, "root");
+  assert.ok(db.armature[0].slot.length >= 10);
+  assert.ok(db.armature[0].animation.some(a => a.name === "strike"));
+
+  const manifest = JSON.parse(fs.readFileSync(path.resolve("manifest.json"), "utf8"));
+  assert.equal(manifest.display, "standalone");
+  assert.ok(fs.existsSync(path.resolve(manifest.icons[0].src)));
+  assert.ok(fs.existsSync(path.resolve("samples/skeleton-boss/source/boss-parts-sheet.webp")));
+});
+
+test("Wave 3 & 4 edge cases: detached IK/FloorPin, DragonBones detached conversion, runtime strip, oversized spritesheet", () => {
+  const m = createStarterProject();
+  const sizes = { pelvis: [120, 84], torso: [140, 164], head: [108, 114], upperArm: [48, 124], forearm: [42, 122], femur: [52, 136], shin: [48, 142], blade: [44, 174] };
+  const W0 = worldMatrices(m, {});
+
+  // Detached bone / parent / grandparent -> getChainForBone returns null
+  assert.equal(getChainForBone(m, "blade", W0, sizes, { blade: { sep: 1 } }), null);
+  assert.equal(getChainForBone(m, "blade", W0, sizes, { forearmR: { sep: 1 } }), null);
+  assert.equal(getChainForBone(m, "blade", W0, sizes, { upperArmR: { sep: 1 } }), null);
+
+  // Degenerate / unreachable / NaN IK targets stay finite
+  for (const args of [
+    [[0, 0], [0, 50], [0, 100], [500, 500]],   // unreachable
+    [[0, 0], [0, 50], [0, 100], [0, 0]],       // zero distance (target === upper)
+    [[0, 0], [0, 0], [0, 50], [20, 20]],       // zero-length upper bone
+    [[0, 0], [0, 50], [0, 100], [NaN, 10]],    // NaN target
+  ]) {
+    const res = solveTwoBoneIK(...args);
+    assert.ok(Number.isFinite(res.dUpperDeg) && Number.isFinite(res.dMidDeg));
+  }
+
+  // Floor Pin ignores detached floor bones (no runaway shift)
+  const { floor } = computeRestMetrics(m, sizes);
+  const detachedFeet = { shinL: { sep: 1, y: -500 }, shinR: { sep: 1, y: -500 } };
+  const dyDetached = computeFloorPinDeltaY(m, detachedFeet, floor, sizes);
+  // Falls back to remaining attached image bones (not the -500 detached feet)
+  assert.ok(Math.abs(dyDetached) < 400);
+
+  // DragonBones converts detached (sep:1) keyframe to parent-local, skips physics clips, emits flip scX: -1
+  m.bones.upperArmL.flip = true;
+  const k1 = m.anims.strike.keys[1];
+  const Wk1 = worldMatrices(m, keyPose(m, k1).bones);
+  const locWorld = localChannelsFromWorld(ID, Wk1.forearmR, m.bones.forearmR);
+  k1.p.forearmR = { ...locWorld, x: locWorld.x + 30, sep: 1 };
+  const db = buildDragonBonesJson(m, sizes, 24);
+  const arm = db.armature[0];
+  assert.equal(arm.animation.some(a => a.name === "dead"), false);
+  const flipSlot = arm.skin[0].slot.find(s => s.name === "upperArmL");
+  assert.equal(flipSlot.display[0].transform.scX, -1);
+  const strikeAnim = arm.animation.find(a => a.name === "strike");
+  const faTl = strikeAnim.bone.find(b => b.name === "forearmR");
+  assert.ok(Number.isFinite(faTl.translateFrame[1].x) && Number.isFinite(faTl.rotateFrame[1].rotate));
+  assert.ok(Math.abs(faTl.translateFrame[1].x) < 200); // parent-local, not raw world offset
+
+  // buildRuntimeJson strips default channels while preserving sep/hide/z
+  m.anims.idle.keys[1].p.head = { r: 0, x: 0, y: 0, s: 1, hide: 1, z: 12 };
+  const rt = buildRuntimeJson(m);
+  assert.deepEqual(rt.anims.idle.keys[1].p.head, { hide: 1, z: 12 });
+
+  // renderSpritesheet throws on unknown anim and oversized dimensions
+  assert.throws(
+    () => renderSpritesheet({ model: m, animName: "nonexistent", drawFrameToCanvas: () => {} }),
+    /Unknown animation/
+  );
+  assert.throws(
+    () => renderSpritesheet({ model: m, animName: "idle", frameCount: 64, frameSize: 1024, layout: "strip", drawFrameToCanvas: () => {} }),
+    /exceeds browser canvas limits/
+  );
+});
+
+test("Catmull-Rom roundness (smooth) and hierarchical follow-through (overlap) produce smooth C1 motion", () => {
+  const m = createStarterProject();
+  // Exact pass-through at keyframes and continuous loop seam when smooth=1
+  m.anims.walk.smooth = 1;
+  const atK0 = samplePose(m, "walk", 0);
+  const atK1 = samplePose(m, "walk", 0.25);
+  assert.ok(Math.abs(atK0.bones.femurR.r - 26) < 1e-4);
+  assert.ok(Math.abs(atK1.bones.femurR.r - 4) < 1e-4);
+
+  // Mid-segment value with smooth=1 differs from linear (rounded arc) and stays finite
+  const linearWalk = structuredClone(m);
+  linearWalk.anims.walk.smooth = 0;
+  linearWalk.anims.walk.keys.forEach(k => { k.ease = "linear"; });
+  const mLin = samplePose(linearWalk, "walk", 0.125).bones.femurR.r;
+  const mSmooth = samplePose(m, "walk", 0.125).bones.femurR.r;
+  assert.ok(Number.isFinite(mSmooth));
+  assert.ok(Math.abs(mSmooth - mLin) > 0.5);
+
+  // Seamless loop wraparound: t=0.001 and t=0.999 must be nearly identical
+  const nearEnd = samplePose(m, "walk", 0.999).bones.femurR.r;
+  const nearStart = samplePose(m, "walk", 0.001).bones.femurR.r;
+  assert.ok(Math.abs(nearEnd - nearStart) < 1.5);
+
+  // Hierarchical follow-through (overlap=1): child bone (blade) lags behind parent at same t
+  m.anims.strike.overlap = 1;
+  const pOverlap = samplePose(m, "strike", 0.35);
+  const mNoOv = structuredClone(m);
+  mNoOv.anims.strike.overlap = 0;
+  const pNoOv = samplePose(mNoOv, "strike", 0.35);
+  assert.ok(Number.isFinite(pOverlap.bones.blade.r));
+  assert.notEqual(pOverlap.bones.blade.r, pNoOv.bones.blade.r);
+});
+
+test("Weapon tools: 2-click calibrateBoneFromGripTip, noInheritRot, and boneFxFilter", () => {
+  const m = createStarterProject();
+  const W0 = worldMatrices(m, {});
+  const blade = m.bones.blade;
+  const Wp = W0.forearmR;
+
+  // Calibrate a diagonal weapon PNG (grip=[10, 10], tip=[110, 110] -> +45 deg, len=141.42) to target -90 deg, len=160
+  const cal = calibrateBoneFromGripTip(blade, Wp, [10, 10], [110, 110], { worldAng: -90, worldLen: 160 });
+  assert.ok(cal);
+  blade.pivot = cal.pivot;
+  blade.rest.r = cal.restR;
+  blade.rest.s = cal.restS;
+
+  const W1 = worldMatrices(m, {});
+  const M = W1.blade;
+  const gW = [M[0] * 10 + M[2] * 10 + M[4], M[1] * 10 + M[3] * 10 + M[5]];
+  const tW = [M[0] * 110 + M[2] * 110 + M[4], M[1] * 110 + M[3] * 110 + M[5]];
+  const actualLen = Math.hypot(tW[0] - gW[0], tW[1] - gW[1]);
+  const actualAng = (Math.atan2(tW[1] - gW[1], tW[0] - gW[0]) * 180) / Math.PI;
+  assert.ok(Math.abs(actualLen - 160) < 0.6, `expected len ~160, got ${actualLen}`);
+  assert.ok(Math.abs(actualAng - -90) < 0.2, `expected ang ~-90, got ${actualAng}`);
+
+  // noInheritRot keeps child world angle fixed when parent rotates +60 deg
+  blade.noInheritRot = true;
+  blade.rest.r = 15;
+  const Wrot = worldMatrices(m, { forearmR: { r: 60 }, upperArmR: { r: 40 } });
+  const trs = boneWorldTRS(Wrot.blade, blade);
+  assert.ok(Math.abs(trs.wr - 15) < 1e-3);
+
+  // boneFxFilter
+  assert.equal(boneFxFilter(null), "none");
+  assert.equal(boneFxFilter({ bri: 100, con: 100, sat: 100, hue: 0 }), "none");
+  assert.equal(
+    boneFxFilter({ bri: 88, con: 115, sat: 90, hue: -12 }),
+    "brightness(88%) contrast(115%) saturate(90%) hue-rotate(-12deg)"
+  );
 });

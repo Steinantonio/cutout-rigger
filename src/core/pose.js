@@ -56,7 +56,13 @@ export function worldMatrices(model, bonesPose) {
     const px = b.pos[0] + chan(bonesPose, name, "x");
     const py = b.pos[1] + chan(bonesPose, name, "y");
     visiting.delete(name);
-    out[name] = mul(mul(mul(mul(P, T(px, py)), R(r)), S(s)), T(-b.pivot[0], -b.pivot[1]));
+    if (!sep && b.noInheritRot && b.parent && B[b.parent]) {
+      const [wx, wy] = apply(P, px, py);
+      const ps = Math.hypot(P[0], P[1]) || 1;
+      out[name] = mul(mul(mul(T(wx, wy), R(r)), S(ps * s)), T(-b.pivot[0], -b.pivot[1]));
+    } else {
+      out[name] = mul(mul(mul(mul(P, T(px, py)), R(r)), S(s)), T(-b.pivot[0], -b.pivot[1]));
+    }
     return out[name];
   };
 
@@ -108,35 +114,111 @@ export function keyPose(model, K) {
   return { bones, z, hide, tint: K.tint || 0 };
 }
 
+export function boneDepth(model, name) {
+  let d = 0;
+  let cur = model.bones[name]?.parent || null;
+  const seen = new Set([name]);
+  while (cur && model.bones[cur] && !seen.has(cur)) {
+    seen.add(cur);
+    d++;
+    cur = model.bones[cur].parent || null;
+  }
+  return d;
+}
+
+function segmentAtU(K, u) {
+  let i = 0;
+  while (i < K.length - 2 && u > K[i + 1].u) i++;
+  const i1 = Math.min(i + 1, K.length - 1);
+  const k0 = K[i];
+  const k1 = K[i1];
+  const dt = k1.u - k0.u;
+  const lt = dt > 1e-6 ? Math.min(Math.max((u - k0.u) / dt, 0), 1) : 1;
+  return { i, i1, k0, k1, dt, lt };
+}
+
+function hermiteTangent(A, K, idx, bone, c) {
+  const n = K.length;
+  if (n < 2) return 0;
+  const v = i => chan(K[i].p, bone, c);
+  // Seamless loop wraparound across u=0 / u=1
+  if (A.loop && n >= 3 && (idx === 0 || idx === n - 1)) {
+    const uPrev = K[n - 2].u - 1;
+    const uNext = K[1].u + 1;
+    const span = uNext - uPrev;
+    return span > 1e-5 ? (v(1) - v(n - 2)) / span : 0;
+  }
+  if (idx === 0) {
+    const span = K[1].u - K[0].u;
+    return span > 1e-5 ? 0.5 * (v(1) - v(0)) / span : 0;
+  }
+  if (idx === n - 1) {
+    const span = K[n - 1].u - K[n - 2].u;
+    return span > 1e-5 ? 0.5 * (v(n - 1) - v(n - 2)) / span : 0;
+  }
+  const span = K[idx + 1].u - K[idx - 1].u;
+  return span > 1e-5 ? (v(idx + 1) - v(idx - 1)) / span : 0;
+}
+
+function evalChannelSmooth(A, K, seg, bone, c, e, smooth) {
+  const v0 = chan(seg.k0.p, bone, c);
+  const v1 = chan(seg.k1.p, bone, c);
+  const base = v0 + (v1 - v0) * e;
+  if (smooth <= 0.001 || K.length < 3 || seg.dt <= 1e-6) return base;
+
+  const s = seg.lt;
+  const s2 = s * s;
+  const s3 = s2 * s;
+  const m0 = hermiteTangent(A, K, seg.i, bone, c) * seg.dt;
+  const m1 = hermiteTangent(A, K, seg.i1, bone, c) * seg.dt;
+  const spline =
+    (2 * s3 - 3 * s2 + 1) * v0 +
+    (s3 - 2 * s2 + s) * m0 +
+    (-2 * s3 + 3 * s2) * v1 +
+    (s3 - s2) * m1;
+
+  const blended = base + (spline - base) * smooth;
+  return c === "s" ? Math.max(0.05, blended) : blended;
+}
+
 export function samplePose(model, animName, t) {
   const A = model.anims[animName];
   if (!A || !A.keys || !A.keys.length) return keyPose(model, { p: {} });
   const dur = Number.isFinite(A.dur) && A.dur > 0 ? A.dur : 1;
-  let u = t / dur;
-  u = A.loop ? ((u % 1) + 1) % 1 : Math.min(Math.max(u, 0), 1);
+  const normU = time => {
+    const raw = time / dur;
+    return A.loop ? ((raw % 1) + 1) % 1 : Math.min(Math.max(raw, 0), 1);
+  };
+
   const K = A.keys;
-  let i = 0;
-  while (i < K.length - 2 && u > K[i + 1].u) i++;
-  const k0 = K[i];
-  const k1 = K[Math.min(i + 1, K.length - 1)];
-  const lt = k1.u > k0.u ? Math.min(Math.max((u - k0.u) / (k1.u - k0.u), 0), 1) : 1;
-  const e = (EASE[k1.ease || "linear"] || EASE.linear)(lt);
-  const a0 = keyPose(model, k0);
-  const a1 = keyPose(model, k1);
+  const smooth = Math.min(1, Math.max(0, Number(A.smooth) || 0));
+  const overlap = Math.min(1, Math.max(0, Number(A.overlap) || 0));
+
+  const uBase = normU(t);
+  const baseSeg = segmentAtU(K, uBase);
+  const eBase = (EASE[baseSeg.k1.ease || "linear"] || EASE.linear)(baseSeg.lt);
+  const a0Base = keyPose(model, baseSeg.k0);
+  const a1Base = keyPose(model, baseSeg.k1);
+
   const bones = {};
   const z = {};
   const hide = {};
-  let W0 = null;
-  let W1 = null;
+  let W0Base = null;
+  let W1Base = null;
 
   for (const n in model.bones) {
-    const s0 = !!a0.bones[n].sep;
-    const s1 = !!a1.bones[n].sep;
+    const lag = overlap > 0.001 ? boneDepth(model, n) * overlap * 0.04 : 0;
+    const useDelayed = lag > 1e-5;
+    const seg = useDelayed ? segmentAtU(K, normU(t - lag)) : baseSeg;
+    const e = useDelayed ? (EASE[seg.k1.ease || "linear"] || EASE.linear)(seg.lt) : eBase;
+    const s0 = isSep(model, seg.k0.p, n);
+    const s1 = isSep(model, seg.k1.p, n);
+
     if (s0 !== s1) {
-      if (!W0) {
-        W0 = worldMatrices(model, a0.bones);
-        W1 = worldMatrices(model, a1.bones);
-      }
+      const a0 = useDelayed ? keyPose(model, seg.k0) : a0Base;
+      const a1 = useDelayed ? keyPose(model, seg.k1) : a1Base;
+      const W0 = useDelayed ? worldMatrices(model, a0.bones) : (W0Base || (W0Base = worldMatrices(model, a0Base.bones)));
+      const W1 = useDelayed ? worldMatrices(model, a1.bones) : (W1Base || (W1Base = worldMatrices(model, a1Base.bones)));
       const b = model.bones[n];
       const t0 = boneWorldTRS(W0[n], b);
       const t1 = boneWorldTRS(W1[n], b);
@@ -155,14 +237,17 @@ export function samplePose(model, animName, t) {
     } else {
       bones[n] = {};
       for (const c of CH) {
-        bones[n][c] = a0.bones[n][c] + (a1.bones[n][c] - a0.bones[n][c]) * e;
+        bones[n][c] = evalChannelSmooth(A, K, seg, n, c, e, smooth);
       }
       if (s0) bones[n].sep = 1;
     }
-    z[n] = lt < 0.5 ? a0.z[n] : a1.z[n];
-    if (lt < 0.5 ? a0.hide[n] : a1.hide[n]) hide[n] = 1;
+
+    const z0 = seg.k0.p[n]?.z !== undefined ? seg.k0.p[n].z : model.bones[n].z;
+    const z1 = seg.k1.p[n]?.z !== undefined ? seg.k1.p[n].z : model.bones[n].z;
+    z[n] = seg.lt < 0.5 ? z0 : z1;
+    if (seg.lt < 0.5 ? isHiddenKey(seg.k0.p, n) : isHiddenKey(seg.k1.p, n)) hide[n] = 1;
   }
-  return { bones, z, hide, tint: a0.tint + (a1.tint - a0.tint) * e };
+  return { bones, z, hide, tint: a0Base.tint + (a1Base.tint - a0Base.tint) * eBase };
 }
 
 // Generic physics scatter (works for any rig regardless of bone names)
@@ -284,4 +369,47 @@ export function spinsOf(model, animName, boneName) {
     if (Math.abs(d) > 180) out.push([i - 1, i, d]);
   }
   return out;
+}
+
+export function boneFxFilter(fx) {
+  if (!fx || typeof fx !== "object") return "none";
+  const parts = [];
+  if (fx.bri !== undefined && Math.abs(fx.bri - 100) > 0.5) parts.push(`brightness(${fx.bri}%)`);
+  if (fx.con !== undefined && Math.abs(fx.con - 100) > 0.5) parts.push(`contrast(${fx.con}%)`);
+  if (fx.sat !== undefined && Math.abs(fx.sat - 100) > 0.5) parts.push(`saturate(${fx.sat}%)`);
+  if (fx.hue !== undefined && Math.abs(fx.hue) > 0.5) parts.push(`hue-rotate(${fx.hue}deg)`);
+  return parts.length ? parts.join(" ") : "none";
+}
+
+export function calibrateBoneFromGripTip(bone, Wparent, gripLocal, tipLocal, refSpec = null) {
+  if (!bone || !gripLocal || !tipLocal) return null;
+  const dx = tipLocal[0] - gripLocal[0];
+  const dy = tipLocal[1] - gripLocal[1];
+  const imgLen = Math.hypot(dx, dy);
+  if (!Number.isFinite(imgLen) || imgLen < 2) return null;
+
+  const imgAng = (Math.atan2(dy, dx) * 180) / Math.PI;
+  const P = Wparent || ID;
+  const pr = bone.noInheritRot ? 0 : (Math.atan2(P[1], P[0]) * 180) / Math.PI;
+  const ps = Math.hypot(P[0], P[1]) || 1;
+
+  const targetWorldAng =
+    refSpec && Number.isFinite(refSpec.worldAng) ? refSpec.worldAng : -115;
+  const targetWorldLen =
+    refSpec && Number.isFinite(refSpec.worldLen) && refSpec.worldLen > 10
+      ? refSpec.worldLen
+      : ps * (bone.rest?.s || 1) * imgLen;
+
+  const nextPivot = [+gripLocal[0].toFixed(1), +gripLocal[1].toFixed(1)];
+  const nextRestR = +nearEquiv(targetWorldAng - pr - imgAng, bone.rest?.r || 0).toFixed(2);
+  const nextRestS = +Math.min(4, Math.max(0.1, targetWorldLen / (ps * imgLen))).toFixed(3);
+
+  return {
+    pivot: nextPivot,
+    restR: nextRestR,
+    restS: nextRestS,
+    worldAng: +targetWorldAng.toFixed(2),
+    worldLen: +targetWorldLen.toFixed(2),
+    tipLocal: [+tipLocal[0].toFixed(1), +tipLocal[1].toFixed(1)],
+  };
 }

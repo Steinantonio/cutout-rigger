@@ -179,8 +179,18 @@ export async function importFromFiles(
   const files = Array.from(fileList || []);
   if (!files.length) throw new Error("No files selected for import");
 
-  const jsonFiles = files.filter(isJsonFile);
-  const imageFiles = files.filter(isImageFile);
+  const isPreviewPath = f => /(^|[\\/])previews[\\/]/i.test(String(f?.webkitRelativePath || f?.name || ""));
+  const jsonFiles = files.filter(f => !isPreviewPath(f) && isJsonFile(f));
+  const imageFiles = files.filter(f => !isPreviewPath(f) && isImageFile(f));
+
+  // Prefer rig.json / rig-seed.json / *.rigpack.json over auxiliary JSON files
+  const rigFilePriority = name => {
+    const n = String(name || "").toLowerCase();
+    if (n === "rig.json" || n.endsWith(".rigpack.json")) return 0;
+    if (n === "rig-seed.json" || n.endsWith(".rig.json")) return 1;
+    return 2;
+  };
+  jsonFiles.sort((a, b) => rigFilePriority(a.name) - rigFilePriority(b.name));
 
   let rigEntry = null;
   let cropsEntry = null;
@@ -188,7 +198,7 @@ export async function importFromFiles(
   for (const jf of jsonFiles) {
     let parsed;
     try {
-      parsed = JSON.parse(await jf.text());
+      parsed = JSON.parse((await jf.text()).replace(/^\uFEFF/, ""));
     } catch (err) {
       throw new Error(`Invalid JSON in ${jf.name}: ${err.message}`);
     }
@@ -199,10 +209,13 @@ export async function importFromFiles(
     }
   }
 
-  // Case A: Rig / RigPack JSON (+ optional companion part images)
+  // Case A: Pre-wired Rig (`rig-seed.json` / `rig.json` / `.rigpack.json`) + companion part images
   if (rigEntry) {
+    const relRoot = String(rigEntry.file.webkitRelativePath || "").split(/[\\/]/)[0] || "";
     const baseName = stripExt(rigEntry.file.name).replace(/\.rigpack$/i, "");
-    const derivedName = modelName || baseName || "imported-model";
+    const cleanBase = /^(rig|rig-seed)$/i.test(baseName) ? "" : baseName;
+    const derivedName =
+      modelName || rigEntry.data.meta?.name || rigEntry.data.creature || relRoot || cleanBase || "imported-model";
     const model = normalizeProject(rigEntry.data, derivedName);
     if (modelName) model.meta.name = modelName;
 
@@ -211,19 +224,25 @@ export async function importFromFiles(
     };
     delete model.assets;
 
+    const neededImgs = new Set(Object.values(model.bones).map(b => b.img).filter(Boolean));
     for (const imgFile of imageFiles) {
       const key = stripExt(imgFile.name);
-      if (key) assets[key] = await fileToDataUrl(imgFile);
+      if (!key) continue;
+      if (!neededImgs.size || neededImgs.has(key)) {
+        assets[key] = await fileToDataUrl(imgFile);
+      }
     }
 
     const boneCount = Object.keys(model.bones).filter(k => k !== "root").length;
     const assetCount = Object.keys(assets).length;
+    const missing = [...neededImgs].filter(k => !assets[k]);
+    const missNote = missing.length ? ` · missing ${missing.length} PNG(s): ${missing.slice(0, 4).join(", ")}` : "";
     return {
       mode: "project",
       name: model.meta.name,
       model,
       assets,
-      note: `Loaded rig "${model.meta.name}" (${boneCount} bones, ${assetCount} assets)`,
+      note: `Loaded pre-wired rig "${model.meta.name}" from ${rigEntry.file.name} (${boneCount} bones, ${assetCount} parts${missNote})`,
     };
   }
 
@@ -359,7 +378,10 @@ export async function saveLocalFolder(dirHandle, model, assets) {
       const safeKey = String(key).replace(/[^a-zA-Z0-9_-]/g, "_");
       if (!safeKey) continue;
       const blob = dataUrlToBlob(dataUrl);
-      const imgHandle = await partsDir.getFileHandle(`${safeKey}.png`, { create: true });
+      const mimeMatch = /^data:(image\/[a-zA-Z0-9.+-]+);/i.exec(dataUrl);
+      const mime = (mimeMatch ? mimeMatch[1] : blob.type || "").toLowerCase();
+      const ext = mime === "image/webp" ? ".webp" : (mime === "image/jpeg" ? ".jpg" : ".png");
+      const imgHandle = await partsDir.getFileHandle(`${safeKey}${ext}`, { create: true });
       const imgWriter = await imgHandle.createWritable();
       await imgWriter.write(blob);
       await imgWriter.close();

@@ -1,0 +1,17 @@
+{
+  "name": "Cutout Rigger",
+  "short_name": "CutoutRig",
+  "description": "Browser-based 2D cutout rigging, IK posing, keyframe animation, and spritesheet export studio",
+  "start_url": "./",
+  "display": "standalone",
+  "background_color": "#16131a",
+  "theme_color": "#201b26",
+  "icons": [
+    {
+      "src": "icons/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

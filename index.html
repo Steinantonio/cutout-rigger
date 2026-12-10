@@ -3,6 +3,13 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#201b26">
+<meta name="description" content="Lightweight zero-dependency 2D cut-out skeletal rigger and animator for game development. Upload PNG parts or transparent sheets, detach limbs, animate with 2-Bone IK, and export poses or spritesheets.">
+<meta property="og:title" content="Cutout Rigger — 2D Rig & Animation Studio">
+<meta property="og:description" content="Zero-dependency 2D cut-out skeletal rigger with Separate Limbs, 2-Bone IK, Alpha Sheet Auto-Slicer, and Spritesheet/DragonBones export.">
+<meta property="og:type" content="website">
+<link rel="manifest" href="manifest.json">
+<link rel="icon" type="image/svg+xml" href="icons/icon.svg">
 <title>Cutout Rigger — 2D Rig &amp; Animation Studio</title>
 <link rel="stylesheet" href="styles.css">
 </head>
@@ -11,7 +18,7 @@
   <div class="brand-row">
     <b>Cutout Rigger</b>
     <span class="badge">dev</span>
-    <small title="1-9 anims · space play · S slow · R/M/K/V tools · U detach · I isolate · E edit · P pivots · [ ] Z-order · , . keys · A/D rotate · ctrl+Z/Y undo · ctrl+S save">(keys)</small>
+    <small title="1-9 anims · space play · S slow · R/M/K/V tools · J IK · G floor pin · U detach · I isolate · E edit · P pivots · [ ] Z-order · , . keys · A/D rotate · ctrl+Z/Y undo · ctrl+S save">(keys)</small>
   </div>
 
   <fieldset><legend>model &amp; upload</legend>
@@ -45,7 +52,23 @@
       <button id="bAnimDup">dup</button>
       <button id="bAnimEdit">edit</button>
       <button id="bAnimDel">del</button>
-      <label class="inline">spd <input id="speed" type="range" min="0.1" max="2" step="0.05" value="1" style="width:66px"> <span id="speedv">1.00</span></label>
+      <label class="inline">spd <input id="speed" type="range" min="0.1" max="2" step="0.05" value="1" style="width:58px"> <span id="speedv">1.00</span></label>
+    </div>
+    <div class="row">
+      <label class="inline">fps
+        <select id="previewFps" title="preview playback framerate">
+          <option value="0">smooth</option>
+          <option value="24">24</option>
+          <option value="12">12</option>
+          <option value="8">8</option>
+        </select>
+      </label>
+      <button id="bPullPose" title="pull first or last key pose from another clip into current key">pull pose…</button>
+      <label class="inline"><input id="scaleRef" type="checkbox"> scale guide</label>
+    </div>
+    <div class="row">
+      <label class="inline" title="Catmull-Rom spline roundness between keyframes (removes stiff stop-start corners)">round <input id="animSmooth" type="range" min="0" max="1" step="0.05" value="0" style="width:66px"> <span id="animSmoothV">0%</span></label>
+      <label class="inline" title="child-bone follow-through lag (head, forearms, weapons trail organically)">follow <input id="animOverlap" type="range" min="0" max="1" step="0.05" value="0" style="width:62px"> <span id="animOverlapV">0%</span></label>
     </div>
     <label title="drag a pivot dot = move the pivot; right-drag = move the part"><input id="edit" type="checkbox"> edit rig / pivots (E)</label>
   </fieldset>
@@ -73,6 +96,11 @@
       <button id="kDel">delete</button>
       <button id="kDup">copy prev</button>
       <label class="inline"><input id="kOnion" type="checkbox"> onion</label>
+      <label class="inline"><input id="kDope" type="checkbox"> dope</label>
+    </div>
+    <div class="row">
+      <label class="inline" title="edit nearest/selected key while playing (canvas drag holds cleanly & auto-resumes on release)"><input id="kLiveEdit" type="checkbox" checked> live edit</label>
+      <label class="inline" title="apply bone edits as a live offset across ALL keys in this clip"><input id="kClipOffset" type="checkbox"> all keys (offset clip)</label>
     </div>
     <label>u <input id="kU" type="number" step="0.01" min="0" max="1"> ease <select id="kEase"></select></label>
     <details><summary>more key tools</summary>
@@ -83,8 +111,7 @@
         <button id="kMirrorPose" title="mirror entire pose horizontally (swap L/R & flip x/r)">mirror pose</button>
       </div>
       <label><input id="kTint" type="checkbox"> red hurt tint on this key</label>
-      <label title="an edit between keys adds a key at t"><input id="kAuto" type="checkbox" checked> auto-key</label>
-      <label title="keep animation playing while tweaking sliders, Z-order, mirror, or dragging"><input id="kLiveEdit" type="checkbox" checked> live edit while playing</label>
+      <label title="an edit between keys adds a key at t (when paused)"><input id="kAuto" type="checkbox" checked> auto-key</label>
       <label title="loops: first key = last key"><input id="kLoopSync" type="checkbox" checked> loop sync</label>
     </details>
   </fieldset>
@@ -112,6 +139,37 @@
       <button id="kBoneCopy">copy</button>
       <button id="kBonePaste">paste</button>
     </div>
+    <details id="weaponDetails"><summary>weapons, hand-wrap &amp; color match</summary>
+      <div class="row">
+        <button id="bCalibWeapon" class="accent" title="2-click calibrator: click 1 = handle (grip), click 2 = tip (auto-aligns pivot, angle &amp; size)">calibrate grip→tip</button>
+        <label class="inline" title="follow parent position without inheriting parent rotation (shields, orbs)"><input id="bNoInheritRot" type="checkbox"> lock angle</label>
+      </div>
+      <div class="row">
+        <span class="cl">variant</span>
+        <select id="bVariantSel" style="flex:1" title="switch weapon/part skin on this bone"></select>
+        <button id="bAddVariant" title="upload PNG(s) as switchable variants on this bone">+ PNG</button>
+        <button id="bDelVariant" title="remove active variant">del</button>
+        <input id="variantFileInput" type="file" accept="image/*" multiple hidden>
+      </div>
+      <div class="row">
+        <label class="inline" title="draw a circular patch of parent hand/forearm OVER this weapon's hilt"><input id="bHandWrap" type="checkbox"> hand-wrap</label>
+        <label class="inline">rad <input id="hwRad" type="range" min="10" max="180" step="2" value="42" style="width:54px"></label>
+        <label class="inline">x <input id="hwOx" type="range" min="-120" max="120" step="2" value="0" style="width:44px"></label>
+        <label class="inline">y <input id="hwOy" type="range" min="-120" max="120" step="2" value="0" style="width:44px"></label>
+      </div>
+      <div class="sub">color match (live + export)</div>
+      <div class="row">
+        <span class="cl">bri / con</span>
+        <input id="fxBri" type="range" min="40" max="180" step="2" value="100" title="brightness" style="width:74px">
+        <input id="fxCon" type="range" min="50" max="180" step="2" value="100" title="contrast" style="width:74px">
+      </div>
+      <div class="row">
+        <span class="cl">sat / hue</span>
+        <input id="fxSat" type="range" min="0" max="200" step="4" value="100" title="saturation" style="width:74px">
+        <input id="fxHue" type="range" min="-180" max="180" step="4" value="0" title="hue rotate" style="width:74px">
+        <button id="bFxReset" title="reset color match">0</button>
+      </div>
+    </details>
     <details id="rigAuthorDetails"><summary>rig hierarchy &amp; part authoring</summary>
       <div class="row">
         <span class="cl">parent</span>
@@ -155,12 +213,23 @@
     <small id="aiStatus"></small>
   </details>
 
-  <details id="exportDetails"><summary>export / import JSON</summary>
+  <details id="exportDetails"><summary>export / import &amp; pipeline</summary>
     <div class="row">
       <button id="exportJson">rig.json</button>
       <button id="exportPack" class="accent" title="portable single-file bundle with embedded PNGs">.rigpack.json</button>
       <button id="exportPoses">poses PNG</button>
       <button id="exportLimbs">limbs PNG</button>
+    </div>
+    <div class="sub">game pipeline export</div>
+    <div class="row">
+      <label class="inline">frames <input id="expFrames" type="number" min="2" max="64" value="8" style="width:44px"></label>
+      <label class="inline">px <select id="expSize"><option value="256">256</option><option value="512" selected>512</option><option value="1024">1024</option></select></label>
+      <select id="expLayout"><option value="strip">strip</option><option value="grid">grid</option></select>
+      <button id="exportSheet" title="bake current animation into a PNG spritesheet + JSON metadata">sheet</button>
+    </div>
+    <div class="row">
+      <button id="exportRuntime" title="compact runtime JSON for lightweight in-game player">runtime JSON</button>
+      <button id="exportDragonBones" title="DragonBones 5.5 JSON subset export">DragonBones JSON</button>
     </div>
     <div id="exports"></div>
     <textarea id="json" spellcheck="false" title="edit and click outside to import"></textarea>
@@ -188,6 +257,9 @@
     <span class="sep"></span>
     <button id="bDetachBar" title="detach/re-attach selected limb (U)">detach</button>
     <button id="bIsolateBar" title="move/rotate bone without dragging children (I)">isolate</button>
+    <button id="bIkBar" title="2-Bone IK drag on limb chains (J)">IK</button>
+    <button id="bIkFlip" title="flip IK bend direction (knee/elbow)">flip</button>
+    <button id="bFloorPin" title="snap lowest foot onto floor in current key (G)">floor pin</button>
     <span class="sep"></span>
     <button id="bZOut" title="zoom out (-)">&minus;</button><span id="zoomv2">100%</span><button id="bZIn" title="zoom in (+)">+</button>
     <button id="bFit" title="reset view (0)">fit</button><button id="bFocus" title="focus selected bone (F)">focus</button>
@@ -212,16 +284,27 @@
       <b>Upload Model</b>
       <button id="bUploadClose" type="button">&times;</button>
     </div>
-    <p class="info">Upload separate PNG/WebP limb parts, a single transparent Parts Sheet (auto-sliced by alpha islands), a <code>crops.json</code> + sheet, or a <code>rig.json</code> / <code>.rigpack.json</code> model.</p>
-    <label>model name <input id="upName" type="text" placeholder="e.g. goblin-archer"></label>
+    <p class="info">Upload a <b>pre-wired rig</b> (<code>rig-seed.json</code> / <code>rig.json</code> + <code>parts/*.png</code> or creature folder), separate PNG/WebP limb parts, a single transparent Parts Sheet, or a <code>.rigpack.json</code> bundle.</p>
+    <label>model name <input id="upName" type="text" placeholder="auto-detected from rig-seed.json or folder"></label>
+    <fieldset><legend>pre-wired rig (rig-seed.json / rig.json + parts)</legend>
+      <div class="row">
+        <button id="upPickFolder" type="button" class="accent" title="pick a creature folder containing rig-seed.json (or rig.json) and parts/*.png">1-click Creature Folder</button>
+        <button id="upPickRigJson" type="button" title="pick rig-seed.json, rig.json or .rigpack.json">+ rig-seed / rig.json</button>
+        <button id="upPickPartPngs" type="button" title="add parts/*.png to pair with the selected rig JSON">+ parts PNGs</button>
+      </div>
+      <div id="upRigHint" class="info">Pick a creature folder (e.g. <code>skeleton-knight</code>) or attach <code>rig-seed.json</code> + <code>parts/*.png</code> separately.</div>
+    </fieldset>
     <div id="upDrop" class="dropzone">
-      <strong>Drop files here</strong> or click to browse
+      <strong>Drop files here</strong> or browse raw PNGs / Parts Sheet
       <div class="row" style="justify-content:center;margin-top:8px">
         <button id="upPickFiles" type="button">Select Files (PNG / JSON)</button>
-        <button id="upPickFolder" type="button">Select Folder</button>
+        <button id="upTrySampleSheet" type="button" title="fetch bundled boss-parts-sheet.webp and test alpha auto-slicer">Try Sample Sheet</button>
+        <button id="upClearFiles" type="button">Clear</button>
       </div>
       <input id="upFilesInput" type="file" accept="image/*,.json" multiple hidden>
       <input id="upFolderInput" type="file" webkitdirectory multiple hidden>
+      <input id="upRigJsonInput" type="file" accept=".json,application/json" hidden>
+      <input id="upPartPngsInput" type="file" accept="image/*" multiple hidden>
       <div id="upFileList" class="info" style="margin-top:6px">No files selected yet.</div>
     </div>
     <fieldset><legend>parts sheet auto-slice (when uploading 1 image)</legend>

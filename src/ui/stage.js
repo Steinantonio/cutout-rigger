@@ -21,7 +21,9 @@ import {
   getPose,
   spreadOffsetForBone,
   neighbourR,
+  boneFxFilter,
 } from "../core/pose.js";
+import { quantizeTime, getChainForBone, solveTwoBoneIK } from "../core/ik.js";
 
 const ALPHA_SCALE = 0.25;
 const MIN_ZOOM = 0.25;
@@ -112,6 +114,8 @@ export function createStage({ cv, cvWrap, getState, callbacks = {} }) {
   let hoverPivot = false;
   let hoverHandle = -1;
   let drag = null;
+  let calib = null; // { bone, gripLocal: [x,y]|null, gripScr: [x,y]|null, cursor: [x,y]|null }
+  let ikTarget = null;
 
   // Reusable offscreen tint canvas (grows lazily, never shrinks/reallocates per bone)
   const tintCv = document.createElement("canvas");
@@ -314,11 +318,52 @@ export function createStage({ cv, cvWrap, getState, callbacks = {} }) {
         M[4] * dpr,
         M[5] * dpr
       );
+      const flt = boneFxFilter(b.fx);
+      if (flt !== "none") c.filter = flt;
       if (tintStyle) {
         const tcv = getTinted(img, w, h, tintStyle);
         c.drawImage(tcv, 0, 0, w, h, 0, 0, w, h);
       } else {
         c.drawImage(img, 0, 0, w, h);
+      }
+      if (flt !== "none") c.filter = "none";
+
+      // Hand-wrap / grip overlay: draws a clipped patch of parent hand/forearm OVER the weapon hilt
+      if (!only && b.gripOverlay && b.gripOverlay.enabled) {
+        const go = b.gripOverlay;
+        const srcName = go.sourceBone || b.parent;
+        const sb = srcName && model.bones[srcName];
+        const sImg = sb && sb.img && st.imgs?.[sb.img];
+        if (sb && sImg && W[srcName] && !pose.hide?.[srcName] && !isViewHidden(vf, srcName)) {
+          const sSz = st.imgSizes?.[sb.img];
+          const sw = sSz?.[0] || sImg.naturalWidth || sImg.width;
+          const sh = sSz?.[1] || sImg.naturalHeight || sImg.height;
+          if (sw && sh) {
+            const cx = (b.pos[0] || 0) + (go.ox || 0);
+            const cy = (b.pos[1] || 0) + (go.oy || 0);
+            const rx = Math.max(6, go.rx || go.r || 42);
+            const ry = Math.max(6, go.ry || go.r || 42);
+            const Ms = mul(V, W[srcName]);
+            const MsDraw = mul(Ms, flipM(model, st.imgSizes || {}, srcName));
+            c.save();
+            // Clip in parent post-flip space where b.pos lives
+            c.setTransform(Ms[0] * dpr, Ms[1] * dpr, Ms[2] * dpr, Ms[3] * dpr, Ms[4] * dpr, Ms[5] * dpr);
+            c.beginPath();
+            c.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2);
+            c.clip();
+            c.setTransform(MsDraw[0] * dpr, MsDraw[1] * dpr, MsDraw[2] * dpr, MsDraw[3] * dpr, MsDraw[4] * dpr, MsDraw[5] * dpr);
+            const sFlt = boneFxFilter(sb.fx);
+            if (sFlt !== "none") c.filter = sFlt;
+            if (tintStyle) {
+              const tcv2 = getTinted(sImg, sw, sh, tintStyle);
+              c.drawImage(tcv2, 0, 0, sw, sh, 0, 0, sw, sh);
+            } else {
+              c.drawImage(sImg, 0, 0, sw, sh);
+            }
+            if (sFlt !== "none") c.filter = "none";
+            c.restore();
+          }
+        }
       }
     }
     c.restore();
@@ -386,6 +431,262 @@ export function createStage({ cv, cvWrap, getState, callbacks = {} }) {
     ctx.restore();
   }
 
+  function drawScaleRef(V, st) {
+    const bnd = st.restBounds || { x0: -100, y0: -200, x1: 100, y1: 100 };
+    const floorY = Number.isFinite(st.floor) ? st.floor : bnd.y1;
+    const restH = Math.max(40, floorY - bnd.y0);
+    const figW = Math.max(40, bnd.x1 - bnd.x0);
+    const cx = (bnd.x0 + bnd.x1) * 0.5;
+
+    const rulerX = bnd.x0 - Math.max(34, figW * 0.28);
+    const [rx, ry0] = apply(V, rulerX, floorY);
+    const [, ry100] = apply(V, rulerX, floorY - restH);
+    const [, ry50] = apply(V, rulerX, floorY - restH * 0.5);
+    const [, fy] = apply(V, 0, floorY);
+
+    ctx.save();
+
+    // Dashed cyan/teal vertical height ruler on the left
+    ctx.strokeStyle = "rgba(77, 226, 240, 0.72)";
+    ctx.lineWidth = 1.25;
+    ctx.setLineDash([4, 3]);
+    ctx.beginPath();
+    ctx.moveTo(rx, ry0);
+    ctx.lineTo(rx, ry100);
+    ctx.stroke();
+
+    // Subtle horizontal height guides at 1.0x and 0.5x across the figure
+    const refBoxX = bnd.x1 + Math.max(26, figW * 0.22);
+    const box1W = restH * 0.34;
+    const [guideEndX] = apply(V, refBoxX + box1W, floorY);
+    ctx.strokeStyle = "rgba(77, 226, 240, 0.22)";
+    ctx.lineWidth = 1;
+    ctx.setLineDash([5, 5]);
+    ctx.beginPath();
+    ctx.moveTo(rx, ry100);
+    ctx.lineTo(guideEndX, ry100);
+    ctx.moveTo(rx, ry50);
+    ctx.lineTo(guideEndX, ry50);
+    ctx.stroke();
+
+    // Ruler ticks & labels (1.0x, 0.5x, 0)
+    ctx.setLineDash([]);
+    ctx.strokeStyle = "rgba(77, 226, 240, 0.85)";
+    ctx.fillStyle = "rgba(120, 236, 246, 0.9)";
+    ctx.font = "10px monospace";
+    for (const [ty, label] of [
+      [ry100, "1.0x"],
+      [ry50, "0.5x"],
+      [ry0, "0"],
+    ]) {
+      ctx.beginPath();
+      ctx.moveTo(rx - 5, ty);
+      ctx.lineTo(rx + 5, ty);
+      ctx.stroke();
+      const lw = ctx.measureText(label).width;
+      ctx.fillText(label, rx - lw - 8, ty + 3.5);
+    }
+
+    // Reference human/player silhouette boxes on the floor (1.0x and 0.55x)
+    const [bx0, by100] = apply(V, refBoxX, floorY - restH);
+    const [bx1] = apply(V, refBoxX + box1W, floorY);
+    const box1PxW = Math.max(8, bx1 - bx0);
+    const box1PxH = Math.max(8, fy - by100);
+
+    // 1.0x outer reference box
+    ctx.fillStyle = "rgba(45, 200, 210, 0.06)";
+    ctx.strokeStyle = "rgba(77, 226, 240, 0.5)";
+    ctx.lineWidth = 1;
+    ctx.setLineDash([4, 3]);
+    ctx.fillRect(bx0, by100, box1PxW, box1PxH);
+    ctx.strokeRect(bx0, by100, box1PxW, box1PxH);
+
+    // 0.55x player silhouette box (nested on the floor inside 1.0x box)
+    const box55W = restH * 0.55 * 0.42;
+    const box55Left = refBoxX + (box1W - box55W) * 0.5;
+    const [px0, py55] = apply(V, box55Left, floorY - restH * 0.55);
+    const [px1] = apply(V, box55Left + box55W, floorY);
+    const pPxW = Math.max(6, px1 - px0);
+    const pPxH = Math.max(6, fy - py55);
+
+    ctx.fillStyle = "rgba(56, 225, 195, 0.13)";
+    ctx.strokeStyle = "rgba(72, 238, 205, 0.78)";
+    ctx.lineWidth = 1.25;
+    ctx.setLineDash([3, 3]);
+    ctx.fillRect(px0, py55, pPxW, pPxH);
+    ctx.strokeRect(px0, py55, pPxW, pPxH);
+
+    // Minimal player head+body silhouette inside 0.55x box
+    ctx.setLineDash([]);
+    const headR = Math.max(2, pPxH * 0.11);
+    const pcx = px0 + pPxW * 0.5;
+    ctx.fillStyle = "rgba(72, 238, 205, 0.22)";
+    ctx.beginPath();
+    ctx.arc(pcx, py55 + headR * 1.35, headR, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillRect(pcx - pPxW * 0.26, py55 + headR * 2.5, pPxW * 0.52, pPxH * 0.42);
+
+    // Labels for boxes
+    ctx.font = "10px monospace";
+    ctx.fillStyle = "rgba(120, 236, 246, 0.85)";
+    ctx.fillText("1.0x", bx0 + 3, by100 - 4);
+    ctx.fillStyle = "rgba(105, 245, 215, 0.9)";
+    ctx.fillText("0.55x", px0 + 2, py55 - 4);
+
+    // Subtle horizontal reach ticks on the floor from figure center
+    ctx.strokeStyle = "rgba(77, 226, 240, 0.45)";
+    ctx.fillStyle = "rgba(110, 220, 235, 0.72)";
+    ctx.font = "9px monospace";
+    for (const mult of [0.5, 1.0, 1.5]) {
+      for (const dir of [-1, 1]) {
+        const [tx] = apply(V, cx + dir * restH * mult, floorY);
+        ctx.beginPath();
+        ctx.moveTo(tx, fy - 3);
+        ctx.lineTo(tx, fy + 4);
+        ctx.stroke();
+        if (dir === 1) {
+          const lbl = `${mult.toFixed(1)}x`;
+          ctx.fillText(lbl, tx - ctx.measureText(lbl).width * 0.5, fy + 13);
+        }
+      }
+    }
+
+    ctx.restore();
+  }
+
+  function drawIKChainOverlay(V, W, model, chain, st, activeTarget) {
+    if (!chain) return;
+    const bu = model.bones[chain.upper];
+    const bm = model.bones[chain.mid];
+    if (!bu || !bm || !W[chain.upper] || !W[chain.mid] || !W[chain.tip]) return;
+
+    const pU = apply(mul(V, W[chain.upper]), bu.pivot[0], bu.pivot[1]);
+    const pM = apply(mul(V, W[chain.mid]), bm.pivot[0], bm.pivot[1]);
+    const pE = apply(mul(V, W[chain.tip]), chain.endLocal[0], chain.endLocal[1]);
+
+    ctx.save();
+    if (activeTarget) {
+      // Bright magenta/cyan active IK chain line
+      ctx.strokeStyle = "rgba(255, 72, 215, 0.92)";
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.moveTo(pU[0], pU[1]);
+      ctx.lineTo(pM[0], pM[1]);
+      ctx.lineTo(pE[0], pE[1]);
+      ctx.stroke();
+
+      // Joint markers
+      for (const [jx, jy, col] of [
+        [pU[0], pU[1], "#4de2f0"],
+        [pM[0], pM[1], "#ff48d7"],
+        [pE[0], pE[1], "#4de2f0"],
+      ]) {
+        ctx.fillStyle = col;
+        ctx.strokeStyle = "#110e14";
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.arc(jx, jy, 4.5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      }
+
+      // Target crosshair (account for spread offset of tip if spread active)
+      const [sox, soy] =
+        st.spread > 0.001
+          ? spreadOffsetForBone(model, chain.tip, st.restW, st.restBounds, st.spread)
+          : [0, 0];
+      const [tx, ty] = apply(V, activeTarget[0] + sox, activeTarget[1] + soy);
+
+      if (Math.hypot(tx - pE[0], ty - pE[1]) > 2) {
+        ctx.strokeStyle = "rgba(77, 226, 240, 0.7)";
+        ctx.lineWidth = 1.25;
+        ctx.setLineDash([4, 3]);
+        ctx.beginPath();
+        ctx.moveTo(pE[0], pE[1]);
+        ctx.lineTo(tx, ty);
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
+
+      const arm = 9;
+      ctx.strokeStyle = "rgba(17, 14, 20, 0.85)";
+      ctx.lineWidth = 3.2;
+      ctx.beginPath();
+      ctx.moveTo(tx - arm, ty);
+      ctx.lineTo(tx + arm, ty);
+      ctx.moveTo(tx, ty - arm);
+      ctx.lineTo(tx, ty + arm);
+      ctx.stroke();
+
+      ctx.strokeStyle = "#4de2f0";
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.moveTo(tx - arm, ty);
+      ctx.lineTo(tx + arm, ty);
+      ctx.moveTo(tx, ty - arm);
+      ctx.lineTo(tx, ty + arm);
+      ctx.stroke();
+
+      ctx.strokeStyle = "#ff48d7";
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.arc(tx, ty, 5.5, 0, Math.PI * 2);
+      ctx.stroke();
+    } else {
+      // Subtle cyan-green passive highlight when IK mode is ON
+      ctx.strokeStyle = "rgba(64, 238, 192, 0.72)";
+      ctx.lineWidth = 2;
+      ctx.setLineDash([5, 3]);
+      ctx.beginPath();
+      ctx.moveTo(pU[0], pU[1]);
+      ctx.lineTo(pM[0], pM[1]);
+      ctx.lineTo(pE[0], pE[1]);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      for (const [jx, jy, r] of [
+        [pU[0], pU[1], 3.8],
+        [pM[0], pM[1], 3.8],
+      ]) {
+        ctx.fillStyle = "rgba(64, 238, 192, 0.9)";
+        ctx.strokeStyle = "#110e14";
+        ctx.lineWidth = 1.3;
+        ctx.beginPath();
+        ctx.arc(jx, jy, r, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      }
+
+      // End-effector diamond
+      const dr = 4.5;
+      ctx.fillStyle = "rgba(77, 226, 240, 0.9)";
+      ctx.strokeStyle = "#110e14";
+      ctx.lineWidth = 1.3;
+      ctx.beginPath();
+      ctx.moveTo(pE[0], pE[1] - dr);
+      ctx.lineTo(pE[0] + dr, pE[1]);
+      ctx.lineTo(pE[0], pE[1] + dr);
+      ctx.lineTo(pE[0] - dr, pE[1]);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  function writeBoneRot(p, boneName, deg) {
+    const v = +deg.toFixed(2);
+    if (Math.abs(v) < 0.01) {
+      if (p[boneName]) {
+        delete p[boneName].r;
+        if (Object.keys(p[boneName]).length === 0) delete p[boneName];
+      }
+    } else {
+      if (!p[boneName]) p[boneName] = {};
+      p[boneName].r = v;
+    }
+  }
+
   function draw() {
     ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
     ctx.globalAlpha = 1;
@@ -423,7 +724,16 @@ export function createStage({ cv, cvWrap, getState, callbacks = {} }) {
       ctx.stroke();
     }
 
+    if (st.scaleRef) {
+      drawScaleRef(V, st);
+    }
+
     const A = model.anims[st.curAnim];
+    const previewFps = Number(st.previewFps) || 0;
+    const sampleT =
+      !st.edit && A && previewFps > 0 && !st.paused
+        ? quantizeTime(st.t, previewFps, A.dur, A.loop)
+        : st.t;
 
     // Onion skin (previous & next keyframes)
     if (st.onion && !st.edit && A && !A.physics && A.keys && A.keys.length > 1) {
@@ -470,7 +780,7 @@ export function createStage({ cv, cvWrap, getState, callbacks = {} }) {
     if (st.edit) {
       pose = keyPose(model, { p: {} });
     } else {
-      pose = getPose(model, st.curAnim, st.t, st.restW, st.floor, st.imgSizes);
+      pose = getPose(model, st.curAnim, sampleT, st.restW, st.floor, st.imgSizes);
       if (st.blendFrom && st.blendT >= 0 && st.blendT < 1) {
         pose = blendPoses(model, st.blendFrom, pose, st.blendT);
       }
@@ -601,6 +911,18 @@ export function createStage({ cv, cvWrap, getState, callbacks = {} }) {
       }
     }
 
+    // 2-Bone IK chain overlay (active drag target or subtle cyan-green chain highlight)
+    if (!st.edit && !pose.world) {
+      if (drag?.started && drag.ikChain) {
+        drawIKChainOverlay(V, W, model, drag.ikChain, st, ikTarget);
+      } else if (st.ik && selBone && W[selBone] && !pose.hide?.[selBone] && !isViewHidden(st.hiddenView, selBone)) {
+        const activeChain = getChainForBone(model, selBone, rawW, st.imgSizes, pose.bones);
+        if (activeChain) {
+          drawIKChainOverlay(V, W, model, activeChain, st, null);
+        }
+      }
+    }
+
     // Selected bone pivot dot (always shown)
     if (selBone && model.bones[selBone] && W[selBone]) {
       const sb = model.bones[selBone];
@@ -624,6 +946,41 @@ export function createStage({ cv, cvWrap, getState, callbacks = {} }) {
       ctx.restore();
     }
 
+    // 2-click Weapon Calibrate overlay
+    if (calib) {
+      ctx.save();
+      const msg = calib.gripLocal
+        ? `CALIBRATE ${calib.bone}: click 2/2 — TIP (blade end) · Esc cancel`
+        : `CALIBRATE ${calib.bone}: click 1/2 — GRIP (handle) · Esc cancel`;
+      ctx.font = "bold 12px system-ui, sans-serif";
+      const mw = ctx.measureText(msg).width;
+      const bx = Math.max(10, (CW - mw - 24) * 0.5);
+      ctx.fillStyle = "rgba(25, 62, 82, 0.92)";
+      ctx.strokeStyle = "#5ce1e6";
+      ctx.lineWidth = 1.5;
+      ctx.fillRect(bx, 30, mw + 24, 24);
+      ctx.strokeRect(bx, 30, mw + 24, 24);
+      ctx.fillStyle = "#e8fbff";
+      ctx.fillText(msg, bx + 12, 46);
+
+      if (calib.gripLocal && W[calib.bone]) {
+        const [gx, gy] = apply(mul(V, W[calib.bone]), calib.gripLocal[0], calib.gripLocal[1]);
+        drawPivotDot(gx, gy, "#5ce1e6", 6, true);
+        if (calib.cursor) {
+          ctx.strokeStyle = "#ffd84d";
+          ctx.lineWidth = 2;
+          ctx.setLineDash([5, 4]);
+          ctx.beginPath();
+          ctx.moveTo(gx, gy);
+          ctx.lineTo(calib.cursor[0], calib.cursor[1]);
+          ctx.stroke();
+          ctx.setLineDash([]);
+          drawPivotDot(calib.cursor[0], calib.cursor[1], "#ffd84d", 4.5, false);
+        }
+      }
+      ctx.restore();
+    }
+
     // Compact HUD line at top-left
     const parts = [
       model.meta?.name || "model",
@@ -632,6 +989,8 @@ export function createStage({ cv, cvWrap, getState, callbacks = {} }) {
       `${Math.round(ZOOM * 100)}%`,
       st.edit ? "EDIT RIG" : `tool:${st.tool || "rotate"}`,
     ];
+    if (previewFps > 0) parts.push(`${previewFps}fps`);
+    if (st.ik && !st.edit) parts.push(st.ikFlip ? "IK(flip)" : "IK");
     if (st.isolate) parts.push("ISOLATE");
     if (st.spread > 0.001) parts.push(`spread:${Math.round(st.spread * 100)}%`);
     if (selBone) parts.push(selDetached ? `sel:${selBone} [sep]` : `sel:${selBone}`);
@@ -751,13 +1110,19 @@ export function createStage({ cv, cvWrap, getState, callbacks = {} }) {
   }
 
   function updateCursor(st) {
+    if (calib) {
+      cv.style.cursor = "crosshair";
+      return;
+    }
     if (drag) {
       cv.style.cursor =
         drag.kind === "pan"
           ? "grabbing"
-          : drag.kind === "poseScale" || drag.kind === "editScale"
-            ? "nwse-resize"
-            : "move";
+          : drag.ikChain
+            ? "crosshair"
+            : drag.kind === "poseScale" || drag.kind === "editScale"
+              ? "nwse-resize"
+              : "move";
       return;
     }
     if (st?.tool === "pan") {
@@ -796,6 +1161,33 @@ export function createStage({ cv, cvWrap, getState, callbacks = {} }) {
         started: true,
       };
       updateCursor(st);
+      return;
+    }
+
+    // 2-click Weapon Calibrate mode (Click 1 = Grip, Click 2 = Tip)
+    if (calib && isLeft) {
+      const bName = calib.bone;
+      const Wb = lastW?.[bName];
+      if (!Wb) {
+        calib = null;
+        updateCursor(st);
+        requestDraw();
+        return;
+      }
+      const M = mul(lastV, Wb);
+      const localPt = invLin(M, mx - M[4], my - M[5]);
+      if (!calib.gripLocal) {
+        calib.gripLocal = localPt;
+        calib.cursor = [mx, my];
+        callbacks.onStatus?.(`grip set on ${bName} — now click the weapon TIP`);
+        requestDraw();
+      } else {
+        const grip = calib.gripLocal;
+        calib = null;
+        updateCursor(st);
+        callbacks.onCalibrateDone?.(bName, grip, localPt);
+        requestDraw();
+      }
       return;
     }
 
@@ -890,6 +1282,7 @@ export function createStage({ cv, cvWrap, getState, callbacks = {} }) {
       const [pivSx, pivSy] = apply(mul(lastV, lastW?.[boneName] || ID), b.pivot[0], b.pivot[1]);
       drag = {
         kind: isMove ? "poseMove" : isScale ? "poseScale" : "poseRotate",
+        isMove,
         pointerId: e.pointerId,
         bone: boneName,
         sx: mx,
@@ -934,7 +1327,38 @@ export function createStage({ cv, cvWrap, getState, callbacks = {} }) {
     d.lastAng = (Math.atan2(d.sy - pivSy, d.sx - pivSx) * 180) / Math.PI;
     d.cumDelta = 0;
 
-    if (st.isolate) {
+    // 2-Bone IK chain setup when IK is active on left-drag (non-move, non-scale)
+    d.ikChain = null;
+    if (st.ik && !d.isMove && d.kind === "poseRotate") {
+      const chain = getChainForBone(model, d.bone, startRawW, st.imgSizes, startPose.bones);
+      if (
+        chain &&
+        startRawW[chain.upper] &&
+        startRawW[chain.mid] &&
+        startRawW[chain.tip] &&
+        model.bones[chain.upper] &&
+        model.bones[chain.mid]
+      ) {
+        d.ikChain = chain;
+        d.upperR0 = chan(k.p, chain.upper, "r");
+        d.midR0 = chan(k.p, chain.mid, "r");
+        d.W0 = startRawW;
+        d.endWorld0 = apply(startRawW[chain.tip], chain.endLocal[0], chain.endLocal[1]);
+        d.upperWorld0 = apply(
+          startRawW[chain.upper],
+          model.bones[chain.upper].pivot[0],
+          model.bones[chain.upper].pivot[1]
+        );
+        d.midWorld0 = apply(
+          startRawW[chain.mid],
+          model.bones[chain.mid].pivot[0],
+          model.bones[chain.mid].pivot[1]
+        );
+        ikTarget = [d.endWorld0[0], d.endWorld0[1]];
+      }
+    }
+
+    if (st.isolate && !d.ikChain) {
       d.isoChildren = childrenOf(model, d.bone)
         .filter(cn => !isSep(model, k.p, cn))
         .map(cn => ({
@@ -976,6 +1400,12 @@ export function createStage({ cv, cvWrap, getState, callbacks = {} }) {
     const [mx, my] = canvasXY(e);
 
     if (!drag) {
+      if (calib) {
+        calib.cursor = [mx, my];
+        updateCursor(st);
+        requestDraw();
+        return;
+      }
       const nextHandle = hitScaleHandle(mx, my, st);
       const hit = nextHandle >= 0 ? null : pick(mx, my);
       const nextBone = nextHandle >= 0 ? st.selBone : hit ? hit.bone : null;
@@ -1051,9 +1481,40 @@ export function createStage({ cv, cvWrap, getState, callbacks = {} }) {
           updateCursor(st);
           return;
         }
+        updateCursor(getState());
       }
       const curSt = getState();
       const k = drag.key;
+
+      if (drag.ikChain) {
+        const chain = drag.ikChain;
+        const targetPos = [
+          drag.endWorld0[0] + (mx - drag.sx) / drag.V[0],
+          drag.endWorld0[1] + (my - drag.sy) / drag.V[3],
+        ];
+        ikTarget = targetPos;
+        const { dUpperDeg = 0, dMidDeg = 0 } =
+          solveTwoBoneIK(drag.upperWorld0, drag.midWorld0, drag.endWorld0, targetPos, {
+            flipBend: !!curSt.ikFlip,
+          }) || {};
+        const upperR = nearEquiv(
+          drag.upperR0 + dUpperDeg,
+          neighbourR(curSt.model, curSt.curAnim, k, chain.upper)
+        );
+        const midR = nearEquiv(
+          drag.midR0 + dMidDeg,
+          neighbourR(curSt.model, curSt.curAnim, k, chain.mid)
+        );
+        writeBoneRot(k.p, chain.upper, upperR);
+        writeBoneRot(k.p, chain.mid, midR);
+        callbacks.onStatus?.(
+          `IK ${chain.upper}: ${upperR.toFixed(1)}°, ${chain.mid}: ${midR.toFixed(1)}°`
+        );
+        callbacks.onPoseChange?.(k);
+        requestDraw();
+        return;
+      }
+
       if (!k.p[drag.bone]) k.p[drag.bone] = {};
 
       if (drag.kind === "poseMove") {
@@ -1069,8 +1530,12 @@ export function createStage({ cv, cvWrap, getState, callbacks = {} }) {
         const distNow = Math.max(4, Math.hypot(mx - drag.pivSx, my - drag.pivSy));
         let nextS = clamp(drag.s0 * (distNow / drag.dist0), 0.1, 6);
         if (e.ctrlKey) nextS = Math.round(nextS * 20) / 20;
-        if (Math.abs(nextS - 1) < 1e-4) delete k.p[drag.bone].s;
-        else k.p[drag.bone].s = +nextS.toFixed(3);
+        if (Math.abs(nextS - 1) < 1e-4) {
+          delete k.p[drag.bone].s;
+          if (!Object.keys(k.p[drag.bone]).length) delete k.p[drag.bone];
+        } else {
+          k.p[drag.bone].s = +nextS.toFixed(3);
+        }
         callbacks.onStatus?.(`${drag.bone}: scale ${nextS.toFixed(2)}×`);
       } else {
         const curAng = (Math.atan2(my - drag.pivSy, mx - drag.pivSx) * 180) / Math.PI;
@@ -1095,7 +1560,10 @@ export function createStage({ cv, cvWrap, getState, callbacks = {} }) {
     try { cv.releasePointerCapture(e.pointerId); } catch {}
     const finished = drag;
     drag = null;
+    const hadIk = !!ikTarget || !!finished.ikChain;
+    ikTarget = null;
     updateCursor(getState());
+    if (hadIk) requestDraw();
 
     if (finished.kind === "poseMove" || finished.kind === "poseRotate" || finished.kind === "poseScale") {
       callbacks.onDragEnd?.(true, finished.started);
@@ -1141,36 +1609,53 @@ export function createStage({ cv, cvWrap, getState, callbacks = {} }) {
     requestDraw();
   }
 
-  function renderExport(animName, time, onlyBone = null, useRestPose = false) {
+  function drawFrameToCanvas(targetCtx, animName, time, size, useRestPose = false, onlyBone = null) {
     const st = getState();
     const model = st?.model;
-    if (!model) return null;
+    if (!model || !targetCtx) return false;
     const exp = model.meta?.export || {};
-    const size = exp.size || 1024;
-    const groundY = exp.groundY ?? Math.round(size * 0.95);
-    const figureH = exp.figureH || Math.round(size * 0.55);
+    const expSize = exp.size || 1024;
+    const outSize = size || expSize;
+    const ratio = outSize / expSize;
+    const baseGroundY = exp.groundY ?? Math.round(expSize * 0.95);
+    const baseFigureH = exp.figureH || Math.round(expSize * 0.55);
+    const groundY = baseGroundY * ratio;
+    const figureH = baseFigureH * ratio;
 
     const bnd = st.restBounds || { x0: -100, y0: -200, x1: 100, y1: 100 };
     const floorY = Number.isFinite(st.floor) ? st.floor : bnd.y1;
     const restH = Math.max(1, floorY - bnd.y0);
     const s = figureH / restH;
     const cx = (bnd.x0 + bnd.x1) * 0.5;
-    const V_exp = [s, 0, 0, s, size * 0.5 - cx * s, groundY - floorY * s];
+    const V_exp = [s, 0, 0, s, outSize * 0.5 - cx * s, groundY - floorY * s];
+
+    const pose = useRestPose
+      ? keyPose(model, { p: {} })
+      : getPose(model, animName, time, st.restW, st.floor, st.imgSizes);
+    drawPose(targetCtx, V_exp, pose, 1, {
+      spread: 0,
+      viewFilter: null,
+      only: onlyBone,
+      dpr: 1,
+    });
+    return true;
+  }
+
+  function renderExport(animName, time, onlyBone = null, useRestPose = false) {
+    const st = getState();
+    const model = st?.model;
+    if (!model) return null;
+    const exp = model.meta?.export || {};
+    const size = exp.size || 1024;
 
     const oc = document.createElement("canvas");
     oc.width = size;
     oc.height = size;
     const octx = oc.getContext("2d");
 
-    const pose = useRestPose
-      ? keyPose(model, { p: {} })
-      : getPose(model, animName, time, st.restW, st.floor, st.imgSizes);
-    drawPose(octx, V_exp, pose, 1, {
-      spread: 0,
-      viewFilter: null,
-      only: onlyBone,
-      dpr: 1,
-    });
+    if (!drawFrameToCanvas(octx, animName, time, size, useRestPose, onlyBone)) {
+      return null;
+    }
     return oc.toDataURL("image/png");
   }
 
@@ -1187,6 +1672,21 @@ export function createStage({ cv, cvWrap, getState, callbacks = {} }) {
     new ResizeObserver(() => resize()).observe(cvWrap);
   }
 
+  function startCalibrate(boneName) {
+    if (!boneName) return;
+    calib = { bone: boneName, gripLocal: null, cursor: null };
+    updateCursor(getState());
+    requestDraw();
+  }
+
+  function cancelCalibrate() {
+    if (!calib) return false;
+    calib = null;
+    updateCursor(getState());
+    requestDraw();
+    return true;
+  }
+
   return {
     resize,
     draw,
@@ -1195,6 +1695,10 @@ export function createStage({ cv, cvWrap, getState, callbacks = {} }) {
     focusBone,
     clearAlphaCache,
     getZoom: () => ZOOM,
+    drawFrameToCanvas,
     renderExport,
+    startCalibrate,
+    cancelCalibrate,
+    isCalibrating: () => !!calib,
   };
 }

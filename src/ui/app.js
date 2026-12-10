@@ -22,6 +22,7 @@ import {
   getPose,
   neighbourR,
   spinsOf,
+  calibrateBoneFromGripTip,
 } from "../core/pose.js";
 import { fileToDataUrl, dataUrlToImage, loadAssetsMap } from "../io/slicer.js";
 import {
@@ -37,6 +38,8 @@ import {
 import { createStage } from "./stage.js";
 import { createTimeline } from "./timeline.js";
 import { AI_PRESETS, runLocalAiAssist } from "../io/ai-assist.js";
+import { computeFloorPinDeltaY } from "../core/ik.js";
+import { buildRuntimeJson, buildDragonBonesJson, renderSpritesheet } from "../io/exporters.js";
 
 const $ = id => document.getElementById(id);
 
@@ -62,6 +65,11 @@ const state = {
   onion: false,
   spread: 0,
   isolate: false,
+  ik: false,
+  ikFlip: false,
+  previewFps: 0,
+  scaleRef: false,
+  dopeSheet: false,
   tool: "rotate",
   hiddenView: new Set(),
   blendFrom: null,
@@ -252,6 +260,7 @@ async function refreshLibrarySelect() {
 }
 
 async function activateModel({ id = null, model, assets, dirHandle = null, saveToDb = false }) {
+  clearExportBox();
   state.recordId = id;
   state.dirHandle = dirHandle;
   state.model = normalizeProject(model, model?.meta?.name || "model");
@@ -316,48 +325,66 @@ function loopSync(k) {
   else if (k === lastK) first.p = clone(lastK.p);
 }
 
-function editKey() {
+let resumeAfterDrag = false;
+let dragClipSnap = null;
+
+function nearestKeyIndex(A, u) {
+  let best = 0;
+  let bestD = Infinity;
+  A.keys.forEach((q, idx) => {
+    const d = Math.abs(q.u - u);
+    if (d < bestD) { bestD = d; best = idx; }
+  });
+  return best;
+}
+
+function editKey({ forDrag = false } = {}) {
   const A = state.model.anims[state.curAnim];
   if (!A || !A.keys) {
     status("physics clip: no keyframes to edit");
     return null;
   }
-  const livePlaying = !state.paused && $("kLiveEdit")?.checked;
+  const wasPlaying = !state.paused;
+  const liveOn = wasPlaying && $("kLiveEdit")?.checked;
+  const clipOff = !!$("kClipOffset")?.checked;
+
   if (state.edit) {
     state.edit = editEl.checked = false;
     status("left edit mode to pose animation");
   }
   if (!selKey()) {
     const u = curU();
-    const nearTol = livePlaying ? 0.03 : 0.006;
-    let near = A.keys.findIndex(q => Math.abs(q.u - u) < nearTol);
-    if (near >= 0) {
-      if (livePlaying) {
-        kKey.selectedIndex = near;
-        syncKeyFields();
-      } else {
-        selectKey(near);
-      }
-    } else if ($("kAuto").checked) {
-      addKeyAt(+u.toFixed(3), { keepPlaying: livePlaying });
-      status(`auto-key added at t=${(u * A.dur).toFixed(2)}s`);
-    } else if (livePlaying) {
-      // Pick closest key while playing so live edits never stall
-      let best = 0;
-      let bestD = Infinity;
-      A.keys.forEach((q, idx) => {
-        const d = Math.abs(q.u - u);
-        if (d < bestD) { bestD = d; best = idx; }
-      });
-      kKey.selectedIndex = best;
+    if (liveOn) {
+      // While playing: never spam random mid-clip keys — pick the nearest key cleanly
+      kKey.selectedIndex = nearestKeyIndex(A, u);
       syncKeyFields();
     } else {
-      status("select a keyframe first (or enable auto-key)");
-      return null;
+      const near = A.keys.findIndex(q => Math.abs(q.u - u) < 0.006);
+      if (near >= 0) selectKey(near);
+      else if ($("kAuto").checked) {
+        addKeyAt(+u.toFixed(3));
+        status(`auto-key added at t=${(u * A.dur).toFixed(2)}s`);
+      } else {
+        status("select a keyframe first (or enable auto-key)");
+        return null;
+      }
     }
   }
   const k = selKey();
-  if (!livePlaying) {
+  if (liveOn) {
+    // Hold-on-drag for single-key canvas drag so limb stays glued 1:1 under cursor, then auto-resume on release!
+    if (forDrag && !clipOff) {
+      resumeAfterDrag = true;
+      state.paused = true;
+      state.blendT = 1;
+      state.t = keyT(k);
+    }
+  } else if (!wasPlaying) {
+    state.paused = true;
+    state.blendT = 1;
+    state.t = keyT(k);
+  } else {
+    // Live edit checkbox is OFF while playing -> pause at key
     state.paused = true;
     state.blendT = 1;
     state.t = keyT(k);
@@ -383,6 +410,10 @@ const stage = createStage({
     onion: state.onion,
     spread: state.spread,
     isolate: state.isolate,
+    ik: state.ik,
+    ikFlip: state.ikFlip,
+    previewFps: state.previewFps,
+    scaleRef: state.scaleRef,
     tool: state.tool,
     selBone: selBone(),
     selKey: kKey.selectedIndex,
@@ -403,16 +434,45 @@ const stage = createStage({
     },
     onStartPoseDrag(boneName) {
       mark("drag" + boneName + Math.random());
-      const k = editKey();
+      resumeAfterDrag = false;
+      dragClipSnap = null;
+      const k = editKey({ forDrag: true });
+      if (k && $("kClipOffset")?.checked) {
+        const A = state.model.anims[state.curAnim];
+        if (A && A.keys) {
+          dragClipSnap = {
+            bone: boneName,
+            baseKey: k,
+            baseVals: Object.fromEntries(CH.map(c => [c, chan(k.p, boneName, c)])),
+            perKey: A.keys.map(q => ({
+              k: q,
+              vals: Object.fromEntries(CH.map(c => [c, chan(q.p, boneName, c)])),
+            })),
+          };
+        }
+      }
       syncKeyFields();
       return k;
     },
-    onStartEditDrag(boneName) {
-      mark("rig" + boneName + Math.random());
-    },
     onPoseChange(k) {
-      loopSync(k);
+      if (dragClipSnap && dragClipSnap.baseKey === k) {
+        const b = dragClipSnap.bone;
+        const dx = chan(k.p, b, "x") - dragClipSnap.baseVals.x;
+        const dy = chan(k.p, b, "y") - dragClipSnap.baseVals.y;
+        const dr = chan(k.p, b, "r") - dragClipSnap.baseVals.r;
+        const sRatio = chan(k.p, b, "s") / (dragClipSnap.baseVals.s || 1);
+        for (const item of dragClipSnap.perKey) {
+          if (item.k === k) continue;
+          if (Math.abs(dx) > 1e-4) setCh(item.k, b, "x", item.vals.x + dx);
+          if (Math.abs(dy) > 1e-4) setCh(item.k, b, "y", item.vals.y + dy);
+          if (Math.abs(dr) > 1e-4) setCh(item.k, b, "r", item.vals.r + dr);
+          if (Math.abs(sRatio - 1) > 1e-4) setCh(item.k, b, "s", Math.max(0.1, item.vals.s * sRatio));
+        }
+      } else {
+        loopSync(k);
+      }
       scheduleSave();
+      refreshKeyLabel(kKey.selectedIndex);
       syncKeyFields();
       needDraw();
     },
@@ -424,10 +484,36 @@ const stage = createStage({
       needDraw();
     },
     onDragEnd(wasPose, started) {
-      if (!started) return;
+      const shouldResume = resumeAfterDrag;
+      resumeAfterDrag = false;
+      dragClipSnap = null;
+      if (started) {
+        scheduleSave(true);
+        if (wasPose) syncEditor(true);
+        else recomputeRestSoon();
+      }
+      if (shouldResume) {
+        state.paused = false;
+        needDraw();
+      }
+    },
+    onCalibrateDone(boneName, gripLocal, tipLocal) {
+      const b = state.model.bones[boneName];
+      if (!b) return;
+      mark("calib_" + boneName + "_" + Math.random());
+      const Wrest = worldMatrices(state.model, {});
+      const Wp = b.parent && Wrest[b.parent] ? Wrest[b.parent] : ID;
+      const res = calibrateBoneFromGripTip(b, Wp, gripLocal, tipLocal, b.calibRef || null);
+      if (!res) return status("calibration cancelled: grip and tip were too close");
+      b.pivot = res.pivot;
+      b.rest.r = res.restR;
+      b.rest.s = res.restS;
+      b.calibRef = { worldAng: res.worldAng, worldLen: res.worldLen };
+      syncActiveVariantFromBone(b);
+      recomputeRest();
       scheduleSave(true);
-      if (wasPose) syncEditor(true);
-      else recomputeRestSoon();
+      syncKeyFields();
+      status(`calibrated ${boneName}: pivot [${res.pivot}], rest ${res.restR}°, scale ${res.restS}×`);
     },
     onStatus: status,
     onNeedDraw: needDraw,
@@ -443,8 +529,16 @@ const timeline = createTimeline({
     t: state.t,
     selBone: selBone(),
     selKey: kKey.selectedIndex,
+    dopeSheet: state.dopeSheet,
   }),
   callbacks: {
+    onSelectBone(boneName) {
+      if (kBone.value !== boneName) {
+        kBone.value = boneName;
+        syncKeyFields();
+      }
+      needDraw();
+    },
     onSelectKey(i) {
       selectKey(i);
       syncEditor(true);
@@ -532,9 +626,28 @@ function setValue(id, v) {
     needDraw();
     return;
   }
-  mark(state.curAnim + id + b + (+kScrub.value).toFixed(3));
+  mark(state.curAnim + id + b + (selKey() ? kKey.selectedIndex : (+kScrub.value).toFixed(2)));
   const k = editKey();
   if (!k) return;
+
+  const clipOff = !!$("kClipOffset")?.checked;
+  const prevVal = chan(k.p, b, id);
+  const A = state.model.anims[state.curAnim];
+
+  if (clipOff && A && A.keys) {
+    const delta = v - prevVal;
+    const ratio = prevVal ? v / prevVal : 1;
+    for (const q of A.keys) {
+      const curV = chan(q.p, b, id);
+      const nextV = id === "s" ? Math.max(0.1, curV * ratio) : curV + delta;
+      setCh(q, b, id, nextV);
+    }
+    scheduleSave();
+    A.keys.forEach((_, idx) => refreshKeyLabel(idx));
+    syncKeyFields();
+    needDraw();
+    return;
+  }
 
   let childW0 = null;
   if (state.isolate) {
@@ -561,7 +674,8 @@ function setValue(id, v) {
     }
   }
   scheduleSave();
-  syncEditor(true);
+  refreshKeyLabel(kKey.selectedIndex);
+  syncKeyFields();
   needDraw();
 }
 
@@ -578,19 +692,22 @@ function syncScrub() {
   $("kT").textContent = (u * A.dur).toFixed(2) + "s";
 }
 
+function formatKeyLabel(k, i, dur) {
+  return `#${i} u=${k.u.toFixed(3)} t=${(k.u * dur).toFixed(2)}s ${k.ease || "linear"}${k.tint ? " tint" : ""} [${Object.keys(k.p).length}]`;
+}
+
+function refreshKeyLabel(i) {
+  const A = state.model.anims[state.curAnim];
+  if (!A || !A.keys || i < 0 || i >= A.keys.length || i >= kKey.options.length) return;
+  kKey.options[i].text = formatKeyLabel(A.keys[i], i, A.dur);
+}
+
 function syncEditor(keepSel) {
   const A = state.model.anims[state.curAnim];
   const prevSel = kKey.selectedIndex;
   kKey.innerHTML = "";
   if (A && A.keys) {
-    A.keys.forEach((k, i) =>
-      kKey.add(
-        new Option(
-          `#${i} u=${k.u.toFixed(3)} t=${(k.u * A.dur).toFixed(2)}s ${k.ease || "linear"}${k.tint ? " tint" : ""} [${Object.keys(k.p).length}]`,
-          i
-        )
-      )
-    );
+    A.keys.forEach((k, i) => kKey.add(new Option(formatKeyLabel(k, i, A.dur), i)));
   }
   if (keepSel && prevSel < kKey.options.length) kKey.selectedIndex = prevSel;
   syncKeyFields();
@@ -623,6 +740,20 @@ function syncKeyFields() {
 
   kEase.disabled = kU.disabled = $("kTint").disabled = !k;
   kHide.disabled = phys || !B;
+  const sm = phys ? 0 : Math.min(1, Math.max(0, Number(A.smooth) || 0));
+  const ov = phys ? 0 : Math.min(1, Math.max(0, Number(A.overlap) || 0));
+  const smEl = $("animSmooth");
+  const ovEl = $("animOverlap");
+  if (smEl) {
+    smEl.disabled = phys;
+    smEl.value = sm;
+    if ($("animSmoothV")) $("animSmoothV").textContent = Math.round(sm * 100) + "%";
+  }
+  if (ovEl) {
+    ovEl.disabled = phys;
+    ovEl.value = ov;
+    if ($("animOverlapV")) $("animOverlapV").textContent = Math.round(ov * 100) + "%";
+  }
   if (k) {
     kEase.value = k.ease || "linear";
     if (document.activeElement !== kU || kU.value === "") kU.value = k.u;
@@ -687,6 +818,93 @@ function syncKeyFields() {
   }
 
   syncRigAuthorFields();
+  syncWeaponFields();
+}
+
+function syncActiveVariantFromBone(b) {
+  if (!b || !Array.isArray(b.variants) || !b.variants.length) return;
+  const idx = b.activeVariant ?? 0;
+  const v = b.variants[idx];
+  if (!v) return;
+  v.img = b.img;
+  v.pivot = [b.pivot[0], b.pivot[1]];
+  v.restR = b.rest.r;
+  v.restS = b.rest.s;
+  v.flip = !!b.flip;
+  v.fx = b.fx ? clone(b.fx) : null;
+}
+
+function estimateBoneRefSpec(bName) {
+  const b = state.model.bones[bName];
+  if (!b) return null;
+  if (b.calibRef && Number.isFinite(b.calibRef.worldLen)) return b.calibRef;
+  const sz = b.img && state.imgSizes[b.img];
+  if (!sz) return null;
+  const Wrest = worldMatrices(state.model, {});
+  const Wb = Wrest[bName];
+  if (!Wb) return null;
+  // Find corner farthest from pivot in local space to approximate weapon tip
+  const [w, h] = sz;
+  let bestCorner = [w / 2, 0];
+  let bestD = 0;
+  for (const pt of [[0, 0], [w, 0], [w, h], [0, h]]) {
+    const d = Math.hypot(pt[0] - b.pivot[0], pt[1] - b.pivot[1]);
+    if (d > bestD) { bestD = d; bestCorner = pt; }
+  }
+  const pWorld = [Wb[0] * b.pivot[0] + Wb[2] * b.pivot[1] + Wb[4], Wb[1] * b.pivot[0] + Wb[3] * b.pivot[1] + Wb[5]];
+  const tWorld = [Wb[0] * bestCorner[0] + Wb[2] * bestCorner[1] + Wb[4], Wb[1] * bestCorner[0] + Wb[3] * bestCorner[1] + Wb[5]];
+  const worldLen = Math.hypot(tWorld[0] - pWorld[0], tWorld[1] - pWorld[1]);
+  const worldAng = (Math.atan2(tWorld[1] - pWorld[1], tWorld[0] - pWorld[0]) * 180) / Math.PI;
+  return worldLen > 12 ? { worldAng: +worldAng.toFixed(2), worldLen: +worldLen.toFixed(2) } : null;
+}
+
+function syncWeaponFields() {
+  const bName = selBone();
+  const B = state.model.bones[bName];
+  const hasImg = !!(B && B.img);
+  const canWrap = !!(B && B.img && B.parent && state.model.bones[B.parent]?.img);
+
+  $("bCalibWeapon").disabled = !hasImg;
+  $("bCalibWeapon").classList.toggle("warn", stage.isCalibrating());
+  $("bNoInheritRot").disabled = !B || !B.parent;
+  $("bNoInheritRot").checked = !!(B && B.noInheritRot);
+
+  const vSel = $("bVariantSel");
+  vSel.innerHTML = "";
+  const vars = B && Array.isArray(B.variants) ? B.variants : [];
+  if (!B || !hasImg) {
+    vSel.add(new Option("(no image)", ""));
+    vSel.disabled = true;
+    $("bAddVariant").disabled = !B || bName === "root";
+    $("bDelVariant").disabled = true;
+  } else if (!vars.length) {
+    vSel.add(new Option(`${B.img} (default)`, "0"));
+    vSel.disabled = true;
+    $("bAddVariant").disabled = false;
+    $("bDelVariant").disabled = true;
+  } else {
+    vars.forEach((v, i) => vSel.add(new Option(v.name || v.img || `var_${i + 1}`, String(i))));
+    vSel.value = String(Math.min(vars.length - 1, Math.max(0, B.activeVariant ?? 0)));
+    vSel.disabled = false;
+    $("bAddVariant").disabled = false;
+    $("bDelVariant").disabled = vars.length <= 1;
+  }
+
+  const go = B?.gripOverlay;
+  const goOn = !!(canWrap && go && go.enabled);
+  $("bHandWrap").disabled = !canWrap;
+  $("bHandWrap").checked = goOn;
+  $("hwRad").disabled = $("hwOx").disabled = $("hwOy").disabled = !goOn;
+  $("hwRad").value = go?.rx || go?.r || 42;
+  $("hwOx").value = go?.ox || 0;
+  $("hwOy").value = go?.oy || 0;
+
+  const fx = B?.fx || {};
+  $("fxBri").disabled = $("fxCon").disabled = $("fxSat").disabled = $("fxHue").disabled = $("bFxReset").disabled = !hasImg;
+  $("fxBri").value = fx.bri ?? 100;
+  $("fxCon").value = fx.con ?? 100;
+  $("fxSat").value = fx.sat ?? 100;
+  $("fxHue").value = fx.hue ?? 0;
 }
 
 function syncRigAuthorFields() {
@@ -1216,20 +1434,40 @@ function closeUploadModal() {
   pendingFiles = [];
 }
 
+function mergePendingFiles(addedFiles) {
+  const map = new Map();
+  for (const f of pendingFiles) map.set(`${f.webkitRelativePath || f.name}::${f.size}`, f);
+  for (const f of Array.from(addedFiles || [])) map.set(`${f.webkitRelativePath || f.name}::${f.size}`, f);
+  pendingFiles = Array.from(map.values());
+  refreshPendingFiles();
+}
+
 function refreshPendingFiles() {
   const listEl = $("upFileList");
+  const hintEl = $("upRigHint");
   const btn = $("upImport");
   if (!pendingFiles.length) {
     listEl.textContent = "No files selected yet.";
+    hintEl.textContent = "Pick a creature folder (e.g. skeleton-knight) or attach rig-seed.json + parts/*.png separately.";
     btn.disabled = true;
     return;
   }
-  const preview = pendingFiles.slice(0, 6).map(f => f.name).join(", ");
-  const extra = pendingFiles.length > 6 ? ` (+${pendingFiles.length - 6} more)` : "";
-  listEl.textContent = `${pendingFiles.length} file(s): ${preview}${extra}`;
+  const active = pendingFiles.filter(f => !/(^|[\\/])previews[\\/]/i.test(f.webkitRelativePath || f.name));
+  const rigJson = active.find(f => /^(rig|rig-seed)\.json$|\.(rig|rigpack)\.json$/i.test(f.name));
+  const imgCount = active.filter(f => /\.(png|webp|jpe?g|gif)$/i.test(f.name) || f.type?.startsWith("image/")).length;
+  const preview = active.slice(0, 6).map(f => f.name).join(", ");
+  const extra = active.length > 6 ? ` (+${active.length - 6} more)` : "";
+  listEl.textContent = `${active.length} file(s): ${preview}${extra}`;
+  if (rigJson) {
+    hintEl.textContent = `Pre-wired rig ready: ${rigJson.name} + ${imgCount} part image(s) (hierarchy, pivots, z, flip, groups & idle clip).`;
+  } else {
+    hintEl.textContent = `${imgCount} image(s) selected — no rig-seed.json / rig.json attached (will create flat rig or auto-slice sheet).`;
+  }
   if (!$("upName").value) {
-    const first = pendingFiles[0].name.replace(/\.[^.]+$/, "").replace(/\.rigpack$/i, "");
-    if (first && first !== "rig" && first !== "crops") $("upName").value = first;
+    const relFolder = String(active[0]?.webkitRelativePath || "").split(/[\\/]/)[0] || "";
+    const first = (active[0]?.name || "").replace(/\.[^.]+$/, "").replace(/\.rigpack$/i, "");
+    if (relFolder) $("upName").value = relFolder;
+    else if (first && !/^(rig|rig-seed|crops|cut|rig-config)$/i.test(first)) $("upName").value = first;
   }
   btn.disabled = false;
 }
@@ -1238,6 +1476,30 @@ $("bUploadOpen").onclick = () => openUploadModal();
 $("bUploadClose").onclick = $("upCancel").onclick = closeUploadModal;
 $("upPickFiles").onclick = () => $("upFilesInput").click();
 $("upPickFolder").onclick = () => $("upFolderInput").click();
+$("upPickRigJson").onclick = () => $("upRigJsonInput").click();
+$("upPickPartPngs").onclick = () => $("upPartPngsInput").click();
+$("upClearFiles").onclick = () => {
+  pendingFiles = [];
+  $("upName").value = "";
+  $("upStatus").textContent = "";
+  refreshPendingFiles();
+};
+$("upTrySampleSheet").onclick = async () => {
+  $("upStatus").textContent = "fetching sample parts sheet...";
+  try {
+    const resp = await fetch("samples/skeleton-boss/source/boss-parts-sheet.webp");
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+    const blob = await resp.blob();
+    const file = new File([blob], "boss-parts-sheet.webp", { type: blob.type || "image/webp" });
+    pendingFiles = [file];
+    $("upSliceSheet").checked = true;
+    $("upName").value = "boss-auto-sliced";
+    $("upStatus").textContent = "sample sheet ready — click import model to auto-slice!";
+    refreshPendingFiles();
+  } catch (err) {
+    $("upStatus").textContent = "Sample sheet fetch failed: " + err.message;
+  }
+};
 $("upFilesInput").onchange = e => {
   pendingFiles = Array.from(e.target.files || []);
   e.target.value = "";
@@ -1247,6 +1509,14 @@ $("upFolderInput").onchange = e => {
   pendingFiles = Array.from(e.target.files || []);
   e.target.value = "";
   refreshPendingFiles();
+};
+$("upRigJsonInput").onchange = e => {
+  mergePendingFiles(e.target.files);
+  e.target.value = "";
+};
+$("upPartPngsInput").onchange = e => {
+  mergePendingFiles(e.target.files);
+  e.target.value = "";
 };
 
 const upDrop = $("upDrop");
@@ -1805,9 +2075,217 @@ $("speed").oninput = () => {
   $("speedv").textContent = state.speed.toFixed(2);
   needDraw();
 };
+if ($("animSmooth")) {
+  $("animSmooth").oninput = () => {
+    const A = state.model.anims[state.curAnim];
+    if (!A || A.physics) return;
+    mark("smooth_" + state.curAnim);
+    const v = +$("animSmooth").value;
+    if (v <= 0.001) delete A.smooth; else A.smooth = +v.toFixed(2);
+    if ($("animSmoothV")) $("animSmoothV").textContent = Math.round(v * 100) + "%";
+    scheduleSave();
+    needDraw();
+  };
+}
+if ($("animOverlap")) {
+  $("animOverlap").oninput = () => {
+    const A = state.model.anims[state.curAnim];
+    if (!A || A.physics) return;
+    mark("overlap_" + state.curAnim);
+    const v = +$("animOverlap").value;
+    if (v <= 0.001) delete A.overlap; else A.overlap = +v.toFixed(2);
+    if ($("animOverlapV")) $("animOverlapV").textContent = Math.round(v * 100) + "%";
+    scheduleSave();
+    needDraw();
+  };
+}
 editEl.onchange = () => {
   state.edit = editEl.checked;
   syncKeyFields();
+  needDraw();
+};
+
+// Weapons, Hand-Wrap, Variants & Color Match controls
+$("bCalibWeapon").onclick = () => {
+  const bName = selBone();
+  const b = state.model.bones[bName];
+  if (!b || !b.img) return status("select a bone with an image to calibrate");
+  if (stage.isCalibrating()) {
+    stage.cancelCalibrate();
+    syncWeaponFields();
+    return status("calibration cancelled");
+  }
+  stage.startCalibrate(bName);
+  syncWeaponFields();
+  status(`calibrating ${bName}: click 1 = GRIP (handle), click 2 = TIP`);
+};
+
+$("bNoInheritRot").onchange = () => {
+  const bName = selBone();
+  const b = state.model.bones[bName];
+  if (!b || !b.parent) return;
+  mark("noInheritRot_" + bName);
+  if ($("bNoInheritRot").checked) b.noInheritRot = true;
+  else delete b.noInheritRot;
+  recomputeRest();
+  scheduleSave(true);
+  needDraw();
+};
+
+$("bAddVariant").onclick = () => $("variantFileInput").click();
+$("variantFileInput").onchange = async e => {
+  const files = Array.from(e.target.files || []);
+  e.target.value = "";
+  const bName = selBone();
+  const b = state.model.bones[bName];
+  if (!files.length || !b) return;
+  mark("addVariant_" + bName + "_" + Math.random());
+
+  // Snapshot existing weapon reference angle/length BEFORE swapping
+  if (!b.calibRef) {
+    const est = estimateBoneRefSpec(bName);
+    if (est) b.calibRef = est;
+  }
+  if (!Array.isArray(b.variants) || !b.variants.length) {
+    b.variants = b.img
+      ? [{
+          name: b.img,
+          img: b.img,
+          pivot: [b.pivot[0], b.pivot[1]],
+          restR: b.rest.r,
+          restS: b.rest.s,
+          flip: !!b.flip,
+          fx: b.fx ? clone(b.fx) : null,
+        }]
+      : [];
+    b.activeVariant = 0;
+  } else {
+    syncActiveVariantFromBone(b);
+  }
+
+  let lastIdx = b.activeVariant || 0;
+  for (const f of files) {
+    const dataUrl = await fileToDataUrl(f);
+    const img = await dataUrlToImage(dataUrl);
+    const w = img.naturalWidth || img.width;
+    const h = img.naturalHeight || img.height;
+    let base = f.name.replace(/\.[^.]+$/, "").replace(/[^a-zA-Z0-9_-]/g, "_") || "variant";
+    let key = base;
+    let c = 2;
+    while (state.assets[key]) key = `${base}_${c++}`;
+    state.assets[key] = dataUrl;
+    state.imgs[key] = img;
+    state.imgSizes[key] = [w, h];
+    b.variants.push({
+      name: base,
+      img: key,
+      pivot: [Math.round(w / 2), Math.round(h / 2)],
+      restR: b.rest.r,
+      restS: b.rest.s,
+      flip: !!b.flip,
+      fx: null,
+    });
+    lastIdx = b.variants.length - 1;
+  }
+  applyVariantOnBone(b, lastIdx);
+  stage.clearAlphaCache();
+  recomputeRest();
+  scheduleSave(true);
+  syncKeyFields();
+  status(`added ${files.length} variant(s) on ${bName} — click "calibrate grip→tip" to snap handle & size`);
+};
+
+function applyVariantOnBone(b, idx) {
+  if (!b || !Array.isArray(b.variants) || !b.variants[idx]) return;
+  const v = b.variants[idx];
+  b.activeVariant = idx;
+  b.img = v.img;
+  b.pivot = [v.pivot[0], v.pivot[1]];
+  b.rest.r = v.restR;
+  b.rest.s = v.restS;
+  if (v.flip) b.flip = true; else delete b.flip;
+  if (v.fx) b.fx = clone(v.fx); else delete b.fx;
+}
+
+$("bVariantSel").onchange = () => {
+  const b = state.model.bones[selBone()];
+  const nextIdx = +$("bVariantSel").value;
+  if (!b || !Array.isArray(b.variants) || !b.variants[nextIdx]) return;
+  mark("switchVariant_" + selBone() + "_" + Math.random());
+  syncActiveVariantFromBone(b);
+  applyVariantOnBone(b, nextIdx);
+  stage.clearAlphaCache();
+  recomputeRest();
+  scheduleSave(true);
+  syncKeyFields();
+  status(`switched ${selBone()} to variant "${b.variants[nextIdx].name}"`);
+};
+
+$("bDelVariant").onclick = () => {
+  const b = state.model.bones[selBone()];
+  if (!b || !Array.isArray(b.variants) || b.variants.length <= 1) return;
+  mark("delVariant_" + selBone() + "_" + Math.random());
+  const idx = Math.min(b.variants.length - 1, Math.max(0, b.activeVariant ?? 0));
+  b.variants.splice(idx, 1);
+  applyVariantOnBone(b, Math.min(idx, b.variants.length - 1));
+  stage.clearAlphaCache();
+  recomputeRest();
+  scheduleSave(true);
+  syncKeyFields();
+  status(`deleted variant on ${selBone()}`);
+};
+
+function updateHandWrap() {
+  const b = state.model.bones[selBone()];
+  if (!b || !b.parent) return;
+  mark("handWrap_" + selBone());
+  const enabled = $("bHandWrap").checked;
+  if (!enabled) {
+    if (b.gripOverlay) b.gripOverlay.enabled = false;
+  } else {
+    const r = +$("hwRad").value || 42;
+    b.gripOverlay = {
+      enabled: true,
+      sourceBone: b.parent,
+      rx: r,
+      ry: r,
+      ox: +$("hwOx").value || 0,
+      oy: +$("hwOy").value || 0,
+    };
+  }
+  scheduleSave();
+  syncWeaponFields();
+  needDraw();
+}
+$("bHandWrap").onchange = updateHandWrap;
+$("hwRad").oninput = $("hwOx").oninput = $("hwOy").oninput = updateHandWrap;
+
+function updateBoneFx() {
+  const b = state.model.bones[selBone()];
+  if (!b) return;
+  mark("fx_" + selBone());
+  const bri = +$("fxBri").value;
+  const con = +$("fxCon").value;
+  const sat = +$("fxSat").value;
+  const hue = +$("fxHue").value;
+  if (bri === 100 && con === 100 && sat === 100 && hue === 0) {
+    delete b.fx;
+  } else {
+    b.fx = { bri, con, sat, hue };
+  }
+  syncActiveVariantFromBone(b);
+  scheduleSave();
+  needDraw();
+}
+$("fxBri").oninput = $("fxCon").oninput = $("fxSat").oninput = $("fxHue").oninput = updateBoneFx;
+$("bFxReset").onclick = () => {
+  const b = state.model.bones[selBone()];
+  if (!b) return;
+  mark("fxReset_" + selBone());
+  delete b.fx;
+  syncActiveVariantFromBone(b);
+  scheduleSave();
+  syncWeaponFields();
   needDraw();
 };
 
@@ -1845,6 +2323,11 @@ $("bSoloBone").onclick = () => {
 };
 
 // Export / Import JSON & PNGs
+const exportBlobUrls = [];
+function clearExportBox() {
+  while (exportBlobUrls.length) URL.revokeObjectURL(exportBlobUrls.pop());
+  $("exports").innerHTML = "";
+}
 function downloadText(filename, text, type = "application/json") {
   const url = URL.createObjectURL(new Blob([text], { type }));
   const a = document.createElement("a");
@@ -1883,7 +2366,7 @@ $("exportPack").onclick = () => {
 };
 $("exportPoses").onclick = () => {
   const box = $("exports");
-  box.innerHTML = "";
+  clearExportBox();
   const frames = state.model.meta.export?.frames || animNames().map(a => [a, 0]);
   try {
     for (const [a, tt] of frames) {
@@ -1901,7 +2384,7 @@ $("exportPoses").onclick = () => {
 };
 $("exportLimbs").onclick = () => {
   const box = $("exports");
-  box.innerHTML = "";
+  clearExportBox();
   try {
     const pose = state.edit
       ? keyPose(state.model, { p: {} })
@@ -1918,6 +2401,50 @@ $("exportLimbs").onclick = () => {
   } catch (e) {
     status("limb export failed: " + e.message);
   }
+};
+$("exportSheet").onclick = () => {
+  const box = $("exports");
+  clearExportBox();
+  try {
+    const frameCount = Math.min(64, Math.max(2, Math.floor(+$("expFrames").value || 8)));
+    const frameSize = Math.min(1024, Math.max(64, Math.floor(+$("expSize").value || 512)));
+    const layout = $("expLayout").value === "grid" ? "grid" : "strip";
+    const { dataUrl, meta } = renderSpritesheet({
+      model: state.model,
+      animName: state.curAnim,
+      frameCount,
+      frameSize,
+      layout,
+      drawFrameToCanvas: stage.drawFrameToCanvas,
+    });
+    const base = `${state.model.meta.name}-${state.curAnim}-sheet`;
+    const imgLink = document.createElement("a");
+    imgLink.href = dataUrl;
+    imgLink.download = `${base}.png`;
+    imgLink.textContent = `${base}.png (${meta.width}x${meta.height})`;
+    box.appendChild(imgLink);
+
+    const jsonUrl = URL.createObjectURL(new Blob([JSON.stringify(meta, null, 2)], { type: "application/json" }));
+    exportBlobUrls.push(jsonUrl);
+    const metaLink = document.createElement("a");
+    metaLink.href = jsonUrl;
+    metaLink.download = `${base}.json`;
+    metaLink.textContent = `${base}.json`;
+    box.appendChild(metaLink);
+    status(`baked ${frameCount}-frame ${layout} spritesheet (${meta.width}x${meta.height})`);
+  } catch (e) {
+    status("spritesheet export failed: " + e.message);
+  }
+};
+$("exportRuntime").onclick = () => {
+  const rt = buildRuntimeJson(state.model);
+  downloadText(`${state.model.meta.name}.runtime.json`, JSON.stringify(rt));
+  status(`exported lightweight ${state.model.meta.name}.runtime.json`);
+};
+$("exportDragonBones").onclick = () => {
+  const db = buildDragonBonesJson(state.model, state.imgSizes, 24);
+  downloadText(`${state.model.meta.name}_ske.json`, JSON.stringify(db, null, 2));
+  status(`exported DragonBones 5.5 subset (${state.model.meta.name}_ske.json)`);
 };
 jsonEl.onchange = () => {
   try {
@@ -1985,6 +2512,92 @@ $("bPiv").onclick = () => {
   needDraw();
 };
 
+// Wave 3 controls: 2-Bone IK, Floor Pin, Discrete FPS, Scale Guide, Dope Sheet, Cross-Clip Pose Pull
+function toggleIk() {
+  state.ik = !state.ik;
+  status(state.ik ? "2-Bone IK ON — drag any limb segment to solve knee/elbow" : "2-Bone IK OFF (FK mode)");
+  needDraw();
+}
+function pinFootToFloor() {
+  const A = state.model.anims[state.curAnim];
+  if (!A || !A.keys) return status("physics clip: no keyframes");
+  const curK = selKey();
+  const sampleBones = curK
+    ? keyPose(state.model, curK).bones
+    : samplePose(state.model, state.curAnim, state.t).bones;
+  const dy = computeFloorPinDeltaY(state.model, sampleBones, state.floor, state.imgSizes);
+  if (Math.abs(dy) < 0.05) return status("already aligned to floor");
+  mark("floorPin" + Math.random());
+  const k = editKey();
+  if (!k) return;
+  const actualDy = computeFloorPinDeltaY(state.model, keyPose(state.model, k).bones, state.floor, state.imgSizes);
+  setCh(k, "root", "y", chan(k.p, "root", "y") + actualDy);
+  scheduleSave(true);
+  syncEditor(true);
+  status(`floor pin: adjusted root.y by ${actualDy > 0 ? "+" : ""}${actualDy.toFixed(1)}px`);
+}
+$("bIkBar").onclick = toggleIk;
+$("bIkFlip").onclick = () => {
+  state.ikFlip = !state.ikFlip;
+  status(state.ikFlip ? "IK bend direction flipped" : "IK bend direction default");
+  needDraw();
+};
+$("bFloorPin").onclick = pinFootToFloor;
+$("previewFps").onchange = () => {
+  state.previewFps = +$("previewFps").value || 0;
+  needDraw();
+};
+$("scaleRef").onchange = () => {
+  state.scaleRef = $("scaleRef").checked;
+  needDraw();
+};
+let prevTlH = null;
+$("kDope").onchange = () => {
+  state.dopeSheet = $("kDope").checked;
+  const rootStyle = document.documentElement.style;
+  if (state.dopeSheet) {
+    const curH = $("tlWrap").getBoundingClientRect().height;
+    prevTlH = rootStyle.getPropertyValue("--tl-h") || `${Math.round(curH)}px`;
+    if (curH < 176) rootStyle.setProperty("--tl-h", "176px");
+  } else {
+    rootStyle.setProperty("--tl-h", prevTlH || "58px");
+  }
+  stage.resize();
+  timeline.resize();
+  needDraw();
+};
+$("bPullPose").onclick = () => {
+  const curA = state.model.anims[state.curAnim];
+  if (!curA || !curA.keys) return status("physics clip: switch to a keyframed clip first");
+  const keyClips = animNames().filter(n => state.model.anims[n]?.keys?.length);
+  if (!keyClips.length) return status("no keyframed clips available");
+  const curIdx = keyClips.indexOf(state.curAnim);
+  const suggestClip = keyClips[(curIdx - 1 + keyClips.length) % keyClips.length];
+  const raw = prompt(
+    `Pull pose from clip:end or clip:start (or clip:#index)\nAvailable: ${keyClips.join(", ")}`,
+    `${suggestClip}:end`
+  );
+  if (!raw) return;
+  const [clipName, which = "end"] = raw.trim().split(":");
+  const srcA = state.model.anims[clipName];
+  if (!srcA || !srcA.keys?.length) return status(`clip "${clipName}" has no keyframes`);
+  let srcKey;
+  if (which === "start") srcKey = srcA.keys[0];
+  else if (which === "end") srcKey = srcA.keys[srcA.keys.length - 1];
+  else {
+    const idx = parseInt(which.replace(/^#/, ""), 10);
+    srcKey = Number.isInteger(idx) && srcA.keys[idx] ? srcA.keys[idx] : srcA.keys[srcA.keys.length - 1];
+  }
+  mark("pullPose" + Math.random());
+  const k = editKey();
+  if (!k) return;
+  k.p = clone(srcKey.p);
+  loopSync(k);
+  scheduleSave(true);
+  syncEditor(true);
+  status(`pulled pose from ${clipName}:${which}`);
+};
+
 function updateBar() {
   const A = state.model.anims[state.curAnim];
   const b = selBone();
@@ -1995,6 +2608,10 @@ function updateBar() {
   $("bPiv").classList.toggle("on", state.showPivots);
   $("bIsolateBar").classList.toggle("on", state.isolate);
   $("bIsolateSide").classList.toggle("on", state.isolate);
+  $("bIkBar").classList.toggle("on", state.ik);
+  $("bIkFlip").classList.toggle("on", state.ikFlip);
+  $("bIkFlip").disabled = !state.ik;
+  $("bFloorPin").disabled = !A || !A.keys;
   $("bSlow").classList.toggle("on", state.speed < 0.99);
   $("bSlow").textContent = state.speed < 0.99 ? `slow ${state.speed.toFixed(2)}x` : "slow";
   const sp = A && A.keys && b ? spinsOf(state.model, state.curAnim, b) : [];
@@ -2008,6 +2625,12 @@ function updateBar() {
 addEventListener("keydown", e => {
   if (!uploadModal.hidden) {
     if (e.key === "Escape") closeUploadModal();
+    return;
+  }
+  if (e.key === "Escape" && stage.isCalibrating()) {
+    stage.cancelCalibrate();
+    syncWeaponFields();
+    status("calibration cancelled");
     return;
   }
   const tg = e.target;
@@ -2057,6 +2680,8 @@ addEventListener("keydown", e => {
   else if (k === "]") zStep(1);
   else if (k === "u" || k === "U") toggleDetachSelected();
   else if (k === "i" || k === "I") toggleIsolate();
+  else if (k === "j" || k === "J") toggleIk();
+  else if (k === "g" || k === "G") pinFootToFloor();
   else if (k === "\\") toggleSide();
   else if (k === " ") togglePlay();
   else if (k === "a" || k === "A") nudgeR(e.shiftKey ? -5 : -1);
@@ -2204,7 +2829,7 @@ async function boot() {
       const startY = e.clientY;
       const startH = $("tlWrap").getBoundingClientRect().height;
       const onMove = ev => {
-        const h = Math.round(Math.min(220, Math.max(44, startH - (ev.clientY - startY))));
+        const h = Math.round(Math.min(320, Math.max(44, startH - (ev.clientY - startY))));
         saved.tlH = h;
         applyUiSize(null, h);
       };

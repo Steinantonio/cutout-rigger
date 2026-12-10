@@ -113,19 +113,20 @@ export function normalizeProject(raw, fallbackName = "untitled-model") {
   }
 
   const metaIn = src.meta || {};
+  const frameIn = src.frame || {};
   const animNames = Object.keys(anims);
   const defaultFrames = animNames.slice(0, 5).map(a => [a, anims[a].loop ? 0 : anims[a].dur]);
   const meta = {
-    name: String(metaIn.name || fallbackName).trim() || "untitled-model",
+    name: String(metaIn.name || src.creature || fallbackName).trim() || "untitled-model",
     floorBones: Array.isArray(metaIn.floorBones) && metaIn.floorBones.length
       ? metaIn.floorBones.filter(n => bones[n])
       : inferFloorBones(bones),
     floorPad: Number.isFinite(+metaIn.floorPad) ? +metaIn.floorPad : 4,
     swapPairs: Array.isArray(metaIn.swapPairs) ? metaIn.swapPairs : inferSwapPairs(bones),
     export: {
-      size: metaIn.export?.size || 1024,
-      groundY: metaIn.export?.groundY || 975,
-      figureH: metaIn.export?.figureH || 560,
+      size: metaIn.export?.size || frameIn.size || 1024,
+      groundY: metaIn.export?.groundY || frameIn.groundY || 975,
+      figureH: metaIn.export?.figureH || frameIn.figureH || 560,
       frames: Array.isArray(metaIn.export?.frames) && metaIn.export.frames.length
         ? metaIn.export.frames
         : defaultFrames,
