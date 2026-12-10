@@ -1,0 +1,78 @@
+{
+  "version": 3,
+  "meta": {
+    "name": "skeleton-v1",
+    "floorBones": ["legR", "legL"],
+    "floorPad": 180,
+    "swapPairs": [["legL", "legR"], ["armL", "armR"]],
+    "export": {
+      "size": 1024,
+      "groundY": 975,
+      "figureH": 560,
+      "frames": [
+        ["idle", 0],
+        ["windup", 0.45],
+        ["strike", 0.495],
+        ["hurt", 0.099],
+        ["dead", 2.6]
+      ]
+    }
+  },
+  "bones": {
+    "root":  { "parent": null,    "img": null,    "pivot": [525, 645], "pos": [0, 0],     "rest": { "r": 0, "s": 1 },   "z": 0 },
+    "legR":  { "parent": "root",  "img": "legR",  "pivot": [540, 302], "pos": [430, 645], "rest": { "r": 0, "s": 1 },   "z": 1 },
+    "legL":  { "parent": "root",  "img": "legL",  "pivot": [487, 302], "pos": [612, 645], "rest": { "r": 0, "s": 1 },   "z": 2 },
+    "torso": { "parent": "root",  "img": "torso", "pivot": [525, 545], "pos": [525, 560], "rest": { "r": 0, "s": 1 },   "z": 3 },
+    "skull": { "parent": "torso", "img": "skull", "pivot": [512, 568], "pos": [525, 266], "rest": { "r": 0, "s": 1.1 }, "z": 4 },
+    "sword": { "parent": "armR",  "img": "sword", "pivot": [392, 392], "pos": [462, 678], "rest": { "r": 0, "s": 1 },   "z": 5 },
+    "armR":  { "parent": "torso", "img": "armR",  "pivot": [553, 330], "pos": [374, 302], "rest": { "r": 0, "s": 1 },   "z": 6 },
+    "armL":  { "parent": "torso", "img": "armL",  "pivot": [452, 322], "pos": [664, 317], "rest": { "r": 0, "s": 1 },   "z": 7 }
+  },
+  "groups": [
+    { "name": "head",    "bones": ["skull"] },
+    { "name": "torso",   "bones": ["torso"] },
+    { "name": "arm L",   "bones": ["armL"] },
+    { "name": "arm R",   "bones": ["armR"] },
+    { "name": "leg L",   "bones": ["legL"] },
+    { "name": "leg R",   "bones": ["legR"] },
+    { "name": "weapons", "bones": ["sword"] }
+  ],
+  "anims": {
+    "idle": {
+      "dur": 2.4, "loop": true, "keys": [
+        { "u": 0, "p": {} },
+        { "u": 0.5, "ease": "inOutSine", "p": { "root": { "y": 5 }, "torso": { "r": 1.5 }, "skull": { "r": -3, "y": 2 }, "armR": { "r": -3 }, "armL": { "r": 2.5 }, "sword": { "r": 2 } } },
+        { "u": 1, "ease": "inOutSine", "p": {} }
+      ]
+    },
+    "windup": {
+      "dur": 0.45, "loop": false, "keys": [
+        { "u": 0, "p": {} },
+        { "u": 1, "ease": "outCubic", "p": { "root": { "x": -8, "y": 4 }, "torso": { "r": -7 }, "skull": { "r": -8 }, "armR": { "r": 125 }, "sword": { "r": 35 }, "armL": { "r": -12 }, "legR": { "r": 3 }, "legL": { "r": -3 } } }
+      ]
+    },
+    "strike": {
+      "dur": 0.9, "loop": false, "keys": [
+        { "u": 0, "p": {} },
+        { "u": 0.38, "ease": "outCubic", "p": { "root": { "x": -8, "y": 4 }, "torso": { "r": -7 }, "skull": { "r": -8 }, "armR": { "r": 125 }, "sword": { "r": 35 }, "armL": { "r": -12 }, "legR": { "r": 3 }, "legL": { "r": -3 } } },
+        { "u": 0.55, "ease": "inQuad", "p": { "root": { "x": 22, "y": 6 }, "torso": { "r": 9 }, "skull": { "r": 6 }, "armR": { "r": -40 }, "sword": { "r": -25 }, "armL": { "r": 8 }, "legR": { "r": -4 }, "legL": { "r": 4 } } },
+        { "u": 0.7, "ease": "outQuad", "p": { "root": { "x": 18, "y": 5 }, "torso": { "r": 7 }, "skull": { "r": 4 }, "armR": { "r": -30 }, "sword": { "r": -18 }, "armL": { "r": 6 }, "legR": { "r": -3 }, "legL": { "r": 3 } } },
+        { "u": 1, "ease": "inOutCubic", "p": {} }
+      ]
+    },
+    "block": {
+      "dur": 0.3, "loop": false, "keys": [
+        { "u": 0, "p": {} },
+        { "u": 1, "ease": "outBack", "p": { "root": { "y": 8 }, "torso": { "r": 3 }, "skull": { "r": 7, "x": -4 }, "armL": { "r": 38, "x": -20, "y": -30, "s": 1.06 }, "armR": { "r": -8 }, "sword": { "r": 10 }, "legR": { "r": 2 }, "legL": { "r": -2 } } }
+      ]
+    },
+    "hurt": {
+      "dur": 0.55, "loop": false, "keys": [
+        { "u": 0, "p": {} },
+        { "u": 0.18, "ease": "outQuad", "tint": 1, "p": { "root": { "x": -24, "y": 3 }, "torso": { "r": -11 }, "skull": { "r": -20, "y": -4 }, "armR": { "r": 22 }, "armL": { "r": -18 }, "sword": { "r": -10 }, "legR": { "r": -2 }, "legL": { "r": 3 } } },
+        { "u": 1, "ease": "inOutCubic", "tint": 0, "p": {} }
+      ]
+    },
+    "dead": { "dur": 2.6, "loop": false, "physics": true, "physicsConfig": { "seed": 7, "gravity": 2600 } }
+  }
+}

@@ -1278,14 +1278,45 @@ $("bDelModel").onclick = async () => {
   status("model deleted from library");
 };
 
-$("bNewStarter").onclick = async () => {
-  await activateModel({
-    id: null,
-    model: createStarterProject(),
-    assets: renderStarterAssets(),
-    saveToDb: false,
-  });
-  status("loaded built-in starter dummy");
+async function loadBuiltInSample(sampleId) {
+  if (sampleId === "starter") {
+    await activateModel({
+      id: null,
+      model: createStarterProject(),
+      assets: renderStarterAssets(),
+      saveToDb: false,
+    });
+    status("loaded built-in starter dummy");
+    return true;
+  }
+  const resp = await fetch("samples/index.json");
+  if (!resp.ok) throw new Error("samples/index.json unavailable");
+  const catalog = await resp.json();
+  const entry = catalog.find(s => s.id === sampleId);
+  if (!entry) throw new Error(`unknown sample: ${sampleId}`);
+  const rigResp = await fetch(entry.rigUrl);
+  if (!rigResp.ok) throw new Error(`failed to fetch ${entry.rigUrl}`);
+  const raw = await rigResp.json();
+  const model = normalizeProject(raw, entry.id);
+  const assets = {};
+  for (const b of Object.values(model.bones)) {
+    if (b.img && !assets[b.img]) assets[b.img] = `${entry.partsBase}${b.img}.png`;
+  }
+  await activateModel({ id: null, model, assets, saveToDb: false });
+  status(`loaded sample "${entry.label}"`);
+  return true;
+}
+
+$("sampleSelect").onchange = async () => {
+  const id = $("sampleSelect").value;
+  if (!id) return;
+  try {
+    await loadBuiltInSample(id);
+  } catch (e) {
+    status("sample load failed: " + e.message);
+  } finally {
+    $("sampleSelect").value = "";
+  }
 };
 
 // ---------------------------------------------------------------------------
@@ -1588,8 +1619,25 @@ $("exportJson").onclick = () => {
   downloadText(`${state.model.meta.name}.rig.json`, s);
   status(`exported ${state.model.meta.name}.rig.json`);
 };
+function inlineAssetsForPack() {
+  const out = {};
+  for (const [k, src] of Object.entries(state.assets || {})) {
+    if (typeof src === "string" && src.startsWith("data:")) {
+      out[k] = src;
+    } else if (state.imgs[k]) {
+      const im = state.imgs[k];
+      const c = document.createElement("canvas");
+      c.width = im.naturalWidth || im.width;
+      c.height = im.naturalHeight || im.height;
+      c.getContext("2d").drawImage(im, 0, 0);
+      out[k] = c.toDataURL("image/png");
+    }
+  }
+  return out;
+}
+
 $("exportPack").onclick = () => {
-  const pack = buildRigPack(state.model, state.assets);
+  const pack = buildRigPack(state.model, inlineAssetsForPack());
   downloadText(`${state.model.meta.name}.rigpack.json`, JSON.stringify(pack));
   status(`exported portable ${state.model.meta.name}.rigpack.json`);
 };
@@ -1808,6 +1856,16 @@ function frame(now) {
 async function boot() {
   stage.resize();
   timeline.resize();
+  const qSample = new URLSearchParams(location.search).get("sample");
+  if (qSample) {
+    try {
+      await loadBuiltInSample(qSample);
+      requestAnimationFrame(frame);
+      return;
+    } catch {
+      // fall through
+    }
+  }
   try {
     const saved = await listModels();
     if (saved.length) {
@@ -1820,7 +1878,14 @@ async function boot() {
       }
     }
   } catch {
-    // fallback to starter dummy
+    // fallback to built-in sample
+  }
+  try {
+    await loadBuiltInSample("skeleton-boss");
+    requestAnimationFrame(frame);
+    return;
+  } catch {
+    // fallback to procedural dummy (e.g. file:// without HTTP)
   }
   await activateModel({
     id: null,

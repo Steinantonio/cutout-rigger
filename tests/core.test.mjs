@@ -1,5 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
 
 import { ID, localChannelsFromWorld } from "../src/core/math.js";
 import { normalizeProject, createModelFromParts, createStarterProject } from "../src/core/schema.js";
@@ -104,4 +106,27 @@ test("findAlphaIslands detects separate transparent islands cleanly", () => {
   assert.equal(islands[0].y, 1);
   assert.equal(islands[1].x, 23);
   assert.equal(islands[1].y, 3);
+});
+
+test("bundled masmorra-ia samples normalize and have all PNG assets present", () => {
+  const catalog = JSON.parse(fs.readFileSync(path.resolve("samples/index.json"), "utf8"));
+  assert.ok(catalog.length >= 2);
+  for (const item of catalog) {
+    const raw = JSON.parse(fs.readFileSync(path.resolve(item.rigUrl), "utf8"));
+    const m = normalizeProject(raw, item.id);
+    for (const [bName, bone] of Object.entries(m.bones)) {
+      if (bone.img) {
+        const pngPath = path.resolve(item.partsBase, `${bone.img}.png`);
+        assert.ok(fs.existsSync(pngPath), `Missing ${pngPath} for bone ${bName}`);
+      }
+    }
+    for (const [animName, A] of Object.entries(m.anims)) {
+      if (A.physics) continue;
+      const p = samplePose(m, animName, A.dur * 0.5);
+      const W = worldMatrices(m, p.bones);
+      for (const bName of Object.keys(m.bones)) {
+        assert.ok(W[bName].every(Number.isFinite), `Non-finite matrix in ${item.id}/${animName}/${bName}`);
+      }
+    }
+  }
 });

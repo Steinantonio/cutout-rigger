@@ -1,0 +1,95 @@
+{
+  "version": 3,
+  "meta": {
+    "name": "skeleton-boss",
+    "floorBones": ["shinR", "footL"],
+    "floorPad": 4,
+    "swapPairs": [["femurL", "femurR"], ["shinL", "shinR"]],
+    "export": {
+      "size": 1024,
+      "groundY": 975,
+      "figureH": 560,
+      "frames": [
+        ["idle", 0],
+        ["windup", 0.5],
+        ["strike", 0.532],
+        ["hurt", 0.099],
+        ["dead", 2.8]
+      ]
+    }
+  },
+  "bones": {
+    "root":      { "parent": null,        "img": null,        "pivot": [0, 0],     "pos": [0, 0],     "rest": { "r": 0, "s": 1 },     "z": 0 },
+    "pelvis":    { "parent": "root",      "img": "pelvis",    "pivot": [225, 200], "pos": [0, 0],     "rest": { "r": 0, "s": 1 },     "z": 6 },
+    "torso":     { "parent": "pelvis",    "img": "ribcage",   "pivot": [408, 440], "pos": [225, 110], "rest": { "r": 0, "s": 1 },     "z": 7 },
+    "skull":     { "parent": "torso",     "img": "skull",     "pivot": [212, 560], "pos": [408, 150], "rest": { "r": 0, "s": 0.55 },  "z": 8 },
+    "upperArmL": { "parent": "torso",     "img": "upperArmB", "pivot": [136, 140], "pos": [668, 200], "rest": { "r": -8, "s": 1 },    "z": 3, "flip": true },
+    "forearmL":  { "parent": "upperArmL", "img": "forearmB",  "pivot": [100, 45],  "pos": [246, 410], "rest": { "r": -14, "s": 1 },   "z": 2 },
+    "shield":    { "parent": "forearmL",  "img": "shield",    "pivot": [302, 304], "pos": [110, 500], "rest": { "r": 0, "s": 0.8 },   "z": 4 },
+    "femurL":    { "parent": "pelvis",    "img": "femurB",    "pivot": [100, 45],  "pos": [345, 255], "rest": { "r": -4, "s": 1 },    "z": 5 },
+    "shinL":     { "parent": "femurL",    "img": "shinBare",  "pivot": [85, 35],   "pos": [95, 470],  "rest": { "r": 4, "s": 1 },     "z": 4.5 },
+    "footL":     { "parent": "shinL",     "img": "foot",      "pivot": [190, 15],  "pos": [76, 440],  "rest": { "r": 0, "s": 1 },     "z": 4.4 },
+    "femurR":    { "parent": "pelvis",    "img": "femurA",    "pivot": [140, 50],  "pos": [105, 255], "rest": { "r": 4, "s": 1 },     "z": 9.5 },
+    "shinR":     { "parent": "femurR",    "img": "shinFoot",  "pivot": [192, 40],  "pos": [110, 478], "rest": { "r": -4, "s": 1 },    "z": 9 },
+    "sword":     { "parent": "forearmR",  "img": "sword",     "pivot": [223, 204], "pos": [108, 515], "rest": { "r": -110, "s": 0.85 }, "z": 10 },
+    "forearmR":  { "parent": "upperArmR", "img": "forearmA",  "pivot": [85, 45],   "pos": [75, 515],  "rest": { "r": -20, "s": 1 },   "z": 11 },
+    "upperArmR": { "parent": "torso",     "img": "upperArmA", "pivot": [175, 140], "pos": [150, 200], "rest": { "r": 6, "s": 1 },     "z": 12 }
+  },
+  "groups": [
+    { "name": "head",    "bones": ["skull"] },
+    { "name": "torso",   "bones": ["pelvis", "torso"] },
+    { "name": "arm L",   "bones": ["upperArmL", "forearmL"] },
+    { "name": "arm R",   "bones": ["upperArmR", "forearmR"] },
+    { "name": "leg L",   "bones": ["femurL", "shinL", "footL"] },
+    { "name": "leg R",   "bones": ["femurR", "shinR"] },
+    { "name": "weapons", "bones": ["sword", "shield"] }
+  ],
+  "anims": {
+    "idle": {
+      "dur": 2.4, "loop": true, "keys": [
+        { "u": 0, "p": {} },
+        { "u": 0.5, "ease": "inOutSine", "p": { "root": { "y": 8 }, "torso": { "r": 1.2 }, "skull": { "r": -3 }, "upperArmR": { "r": -3 }, "forearmR": { "r": -4 }, "upperArmL": { "r": 2 }, "forearmL": { "r": 3 }, "sword": { "r": 3 }, "femurR": { "r": -1 }, "shinR": { "r": 2 }, "femurL": { "r": 1 }, "shinL": { "r": -2 } } },
+        { "u": 1, "ease": "inOutSine", "p": {} }
+      ]
+    },
+    "windup": {
+      "dur": 0.5, "loop": false, "keys": [
+        { "u": 0, "p": {} },
+        { "u": 1, "ease": "outCubic", "p": { "root": { "x": -14, "y": 10 }, "torso": { "r": -6 }, "skull": { "r": -6 }, "upperArmR": { "r": 129 }, "forearmR": { "r": -20 }, "sword": { "r": -105 }, "upperArmL": { "r": -10 }, "forearmL": { "r": 20 }, "femurR": { "r": 6 }, "shinR": { "r": -8 }, "femurL": { "r": -3 }, "shinL": { "r": 5 } } }
+      ]
+    },
+    "strike": {
+      "dur": 0.95, "loop": false, "keys": [
+        { "u": 0, "p": {} },
+        { "u": 0.36, "ease": "outCubic", "p": { "root": { "x": -14, "y": 10 }, "torso": { "r": -6 }, "skull": { "r": -6 }, "upperArmR": { "r": 129 }, "forearmR": { "r": -20 }, "sword": { "r": -105 }, "upperArmL": { "r": -10 }, "forearmL": { "r": 20 }, "femurR": { "r": 6 }, "shinR": { "r": -8 }, "femurL": { "r": -3 }, "shinL": { "r": 5 } } },
+        { "u": 0.46, "ease": "inQuad", "p": { "root": { "x": 6, "y": 14 }, "torso": { "r": 2 }, "skull": { "r": 2 }, "upperArmR": { "r": 70 }, "forearmR": { "r": 10 }, "sword": { "r": -156 }, "upperArmL": { "r": -4 }, "forearmL": { "r": 8 }, "femurR": { "r": 2 }, "shinR": { "r": -6 }, "femurL": { "r": 2 }, "shinL": { "r": -4 } } },
+        { "u": 0.56, "ease": "linear", "p": { "root": { "x": 26, "y": 22 }, "torso": { "r": 9 }, "skull": { "r": 6 }, "upperArmR": { "r": -30 }, "forearmR": { "r": -60 }, "sword": { "r": -160 }, "upperArmL": { "r": 6 }, "forearmL": { "r": -6 }, "femurR": { "r": -4 }, "shinR": { "r": 10 }, "femurL": { "r": 8 }, "shinL": { "r": -16 } } },
+        { "u": 0.72, "ease": "outQuad", "p": { "root": { "x": 20, "y": 18 }, "torso": { "r": 7 }, "skull": { "r": 4 }, "upperArmR": { "r": -24 }, "forearmR": { "r": -40 }, "sword": { "r": -192 }, "upperArmL": { "r": 4 }, "forearmL": { "r": -4 }, "femurR": { "r": -3 }, "shinR": { "r": 8 }, "femurL": { "r": 6 }, "shinL": { "r": -12 } } },
+        { "u": 1, "ease": "inOutCubic", "p": {} }
+      ]
+    },
+    "block": {
+      "dur": 0.32, "loop": false, "keys": [
+        { "u": 0, "p": {} },
+        { "u": 1, "ease": "back", "p": { "root": { "y": 14 }, "torso": { "r": 3 }, "skull": { "r": 6, "x": -6 }, "upperArmL": { "r": -38 }, "forearmL": { "r": 128, "z": 13.5 }, "shield": { "r": -10, "s": 1.08, "z": 14 }, "upperArmR": { "r": -6 }, "forearmR": { "r": -6 }, "sword": { "r": 6 }, "femurR": { "r": 4 }, "shinR": { "r": -8 }, "femurL": { "r": -4 }, "shinL": { "r": 8 } } }
+      ]
+    },
+    "hurt": {
+      "dur": 0.55, "loop": false, "keys": [
+        { "u": 0, "p": {} },
+        { "u": 0.18, "ease": "outQuad", "tint": 1, "p": { "root": { "x": -30, "y": 6 }, "torso": { "r": -10 }, "skull": { "r": -18, "y": -6 }, "upperArmR": { "r": 24 }, "forearmR": { "r": 20 }, "upperArmL": { "r": -20 }, "forearmL": { "r": -15 }, "sword": { "r": -12 }, "femurR": { "r": -3 }, "shinR": { "r": 6 }, "femurL": { "r": 4 }, "shinL": { "r": -6 } } },
+        { "u": 1, "ease": "inOutCubic", "tint": 0, "p": {} }
+      ]
+    },
+    "dead": { "dur": 2.8, "loop": false, "physics": true, "physicsConfig": { "seed": 11, "gravity": 2600 } },
+    "walk": {
+      "dur": 1.1, "loop": true, "keys": [
+        { "u": 0, "p": { "root": { "y": -6 }, "torso": { "r": -2 }, "femurR": { "r": 20 }, "shinR": { "r": -50 }, "femurL": { "r": -2 }, "shinL": { "r": 2 }, "upperArmR": { "r": -8 }, "forearmR": { "r": -6 }, "upperArmL": { "r": -6 }, "skull": { "r": 1 } } },
+        { "u": 0.25, "ease": "inOutSine", "p": { "root": { "y": 10 }, "torso": { "r": 0 }, "femurR": { "r": 2 }, "shinR": { "r": -4 }, "femurL": { "r": -2 }, "shinL": { "r": 4 } } },
+        { "u": 0.5, "ease": "inOutSine", "p": { "root": { "y": -6 }, "torso": { "r": 2 }, "femurL": { "r": -20 }, "shinL": { "r": 50 }, "femurR": { "r": 2 }, "shinR": { "r": -2 }, "upperArmR": { "r": 8 }, "forearmR": { "r": -14 }, "upperArmL": { "r": 6 }, "skull": { "r": -1 } } },
+        { "u": 0.75, "ease": "inOutSine", "p": { "root": { "y": 10 }, "torso": { "r": 0 }, "femurR": { "r": 2 }, "shinR": { "r": -4 }, "femurL": { "r": -2 }, "shinL": { "r": 4 } } },
+        { "u": 1, "ease": "inOutSine", "p": { "root": { "y": -6 }, "torso": { "r": -2 }, "femurR": { "r": 20 }, "shinR": { "r": -50 }, "femurL": { "r": -2 }, "shinL": { "r": 2 }, "upperArmR": { "r": -8 }, "forearmR": { "r": -6 }, "upperArmL": { "r": -6 }, "skull": { "r": 1 } } }
+      ]
+    }
+  }
+}

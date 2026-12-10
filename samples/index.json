@@ -1,0 +1,14 @@
+[
+  {
+    "id": "skeleton-boss",
+    "label": "Skeleton Boss (v2 · 15 bones)",
+    "rigUrl": "samples/skeleton-boss/rig.json",
+    "partsBase": "samples/skeleton-boss/parts/"
+  },
+  {
+    "id": "skeleton-v1",
+    "label": "Skeleton Prototype (v1 · 8 bones)",
+    "rigUrl": "samples/skeleton-v1/rig.json",
+    "partsBase": "samples/skeleton-v1/parts/"
+  }
+]
