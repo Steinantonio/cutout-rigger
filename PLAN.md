@@ -14,12 +14,13 @@ Criar um app standalone leve e sem dependências para rigging e animação 2D cu
 
 ## Estado das Waves
 
-- [x] **Setup & Docs** — Repositório `C:\Trabalho\cutout-rigger`, `README.md`, `PLAN.md`, `docs/MODEL_FORMAT.md`.
+- [x] **Setup & Docs** — Repositório `C:\Trabalho\cutout-rigger` (https://github.com/Steinantonio/cutout-rigger), `README.md`, `PLAN.md`, `docs/MODEL_FORMAT.md`.
 - [x] **Wave 1 — Desacoplamento e Núcleo Modular** (`src/core/*`, `src/ui/stage.js`, `src/ui/timeline.js`, schema v3 + importador `rig-v2`, dummy procedural inicial).
-- [x] **Wave 2 — Upload de Modelos, Biblioteca IndexedDB e Autoria de Rig** (`src/io/storage.js`, `src/io/slicer.js`, modal de upload multi-PNG / parts sheet auto-slicer / pasta / `.rigpack.json`, árvore de ossos + reparenting sem salto, CRUD de clipes).
+- [x] **Wave 2 — Upload de Modelos, Biblioteca IndexedDB, Samples e Autoria de Rig** (`src/io/storage.js`, `src/io/slicer.js`, modal de upload multi-PNG / parts sheet auto-slicer / pasta / `.rigpack.json`, samples `skeleton-boss` e `skeleton-v1` integrados, árvore de ossos + reparenting sem salto, CRUD de clipes).
 - [ ] **Wave 3 — Ergonomia de Animação** (2-Bone IK, Floor Pin / Foot Lock, guia de escala in-game, FPS discreto 8/12/24, cópia de pose entre clipes, dope sheet compacto).
-- [ ] **Wave 4 — Exportação para Pipeline + PWA** (exportador configurável de spritesheet strip/grid + JSON de frames, runtime JSON enxuto, manifest PWA instalável).
+- [ ] **Wave 4 — Exportação para Pipeline + Deploy Preview/Portfolio (Vercel/Render) + PWA** (exportador configurável de spritesheet strip/grid + JSON de frames, runtime JSON / DragonBones subset, deploy estático preview/portfolio, manifest PWA instalável).
 
 ## Próximos passos
-1. **GitHub upload & config (ask user):** once the base repo is committed, ask the user for GitHub repo settings (repo name, public/private visibility, remote URL), push the base to GitHub, and replace `GitHub URL TBD` across the tracked docs in `C:\Trabalho\masmorra-ia` (`.claude/launch.json`, `PLAN.md`, `docs/boss-skeleton-variant-spec.md`, `docs/rig-animation-plan.md`, `docs/session-handoff-2026-12-10.md`).
-2. Após validação pelo operador em uso real com modelos do `masmorra-ia`, avançar para Wave 3 (2-Bone IK, Floor Pin, FPS discreto e dope sheet).
+1. Validar preview público em Vercel ou Render para portfólio (zero-build static deploy direto do `main`).
+2. Avançar para **Wave 3** (2-Bone IK, Floor Pin, FPS discreto e dope sheet compacto).
+3. Avançar para **Wave 4** (exportador de spritesheet/runtime + DragonBones subset para `masmorra-ia` + PWA).
