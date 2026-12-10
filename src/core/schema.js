@@ -64,21 +64,30 @@ export function normalizeProject(raw, fallbackName = "untitled-model") {
   if (!bones.root) {
     bones.root = { parent: null, img: null, pivot: [0, 0], pos: [0, 0], rest: { r: 0, s: 1 }, z: 0 };
   }
+  const numOr = (v, def) => (v !== null && v !== "" && Number.isFinite(+v) ? +v : def);
   for (const name of Object.keys(bones)) {
-    const b = bones[name];
+    let b = bones[name];
+    if (!b || typeof b !== "object") b = bones[name] = {};
     b.parent = name === "root" ? null : (b.parent === undefined ? "root" : b.parent);
     b.img = b.img ?? null;
-    b.pivot = Array.isArray(b.pivot) && b.pivot.length === 2 ? [+b.pivot[0], +b.pivot[1]] : [0, 0];
-    b.pos = Array.isArray(b.pos) && b.pos.length === 2 ? [+b.pos[0], +b.pos[1]] : [0, 0];
+    b.pivot = Array.isArray(b.pivot) && b.pivot.length === 2
+      ? [numOr(b.pivot[0], 0), numOr(b.pivot[1], 0)]
+      : [0, 0];
+    b.pos = Array.isArray(b.pos) && b.pos.length === 2
+      ? [numOr(b.pos[0], 0), numOr(b.pos[1], 0)]
+      : [0, 0];
     b.rest = {
-      r: b.rest && Number.isFinite(+b.rest.r) ? +b.rest.r : 0,
-      s: b.rest && Number.isFinite(+b.rest.s) && +b.rest.s > 0 ? +b.rest.s : 1,
+      r: b.rest ? numOr(b.rest.r, 0) : 0,
+      s: b.rest && numOr(b.rest.s, 0) > 0 ? numOr(b.rest.s, 1) : 1,
     };
-    b.z = Number.isFinite(+b.z) ? +b.z : 1;
+    b.z = numOr(b.z, 1);
     if (b.flip) b.flip = true; else delete b.flip;
   }
 
-  let anims = src.anims && typeof src.anims === "object" ? src.anims : {};
+  let anims = src.anims && typeof src.anims === "object" && !Array.isArray(src.anims) ? src.anims : {};
+  for (const an of Object.keys(anims)) {
+    if (!anims[an] || typeof anims[an] !== "object") delete anims[an];
+  }
   if (!Object.keys(anims).length) {
     anims = {
       idle: { dur: 1.6, loop: true, keys: [{ u: 0, p: {} }, { u: 1, ease: "inOutSine", p: {} }] },
@@ -92,6 +101,7 @@ export function normalizeProject(raw, fallbackName = "untitled-model") {
       if (!Array.isArray(A.keys) || A.keys.length < 2) {
         A.keys = [{ u: 0, p: {} }, { u: 1, ease: "linear", p: {} }];
       }
+      A.keys = A.keys.map(k => (k && typeof k === "object" ? k : { u: 0, p: {} }));
       A.keys.forEach(k => {
         k.u = Number.isFinite(+k.u) ? Math.min(1, Math.max(0, +k.u)) : 0;
         k.p = k.p && typeof k.p === "object" ? k.p : {};

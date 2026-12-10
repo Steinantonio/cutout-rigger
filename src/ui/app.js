@@ -80,8 +80,18 @@ const REDO = [];
 let lastTag = "";
 let lastMark = 0;
 
+let rafId = 0;
+
+function scheduleFrame() {
+  if (!rafId) {
+    lastFrame = performance.now();
+    rafId = requestAnimationFrame(frame);
+  }
+}
+
 function needDraw() {
   state.dirty = true;
+  scheduleFrame();
 }
 
 function status(msg) {
@@ -200,7 +210,7 @@ async function flushSave(updateTextarea = false, writeFolder = false) {
   }
   if (writeFolder && state.dirHandle) {
     try {
-      await saveLocalFolder(state.dirHandle, state.model, state.assets);
+      await saveLocalFolder(state.dirHandle, state.model, inlineAssetsForPack());
       status(`saved to folder "${state.dirHandle.name}/rig.json"`);
     } catch (e) {
       status("folder save failed: " + e.message);
@@ -354,7 +364,7 @@ const stage = createStage({
     isolate: state.isolate,
     tool: state.tool,
     selBone: selBone(),
-    selKey: selKey(),
+    selKey: kKey.selectedIndex,
     hiddenView: state.hiddenView,
     blendFrom: state.blendFrom,
     blendT: state.blendT,
@@ -382,6 +392,9 @@ const stage = createStage({
       syncKeyFields();
       needDraw();
     },
+    onStartEditDrag(boneName) {
+      mark("editRig" + boneName + Math.random());
+    },
     onEditRigChange() {
       scheduleSave();
       needDraw();
@@ -405,7 +418,7 @@ const timeline = createTimeline({
     curAnim: state.curAnim,
     t: state.t,
     selBone: selBone(),
-    selKey: selKey(),
+    selKey: kKey.selectedIndex,
   }),
   callbacks: {
     onSelectKey(i) {
@@ -620,9 +633,23 @@ function syncKeyFields() {
       : state.edit
         ? "edit mode (rest pose)"
         : `t=${state.t.toFixed(2)}s (${$("kAuto").checked ? "auto-key ON" : "select a key"})`;
-  $("kInfo").innerHTML = B
-    ? `${where}${sep ? " · <b>DETACHED</b>" : ""}<br>${b}: ${(B.rest.r + off).toFixed(1)}° (rest ${B.rest.r}° + ${(+off).toFixed(1)}°)`
-    : "no bone selected";
+  const kInfo = $("kInfo");
+  kInfo.textContent = "";
+  if (B) {
+    kInfo.append(document.createTextNode(where));
+    if (sep) {
+      kInfo.append(document.createTextNode(" · "));
+      const tag = document.createElement("b");
+      tag.textContent = "DETACHED";
+      kInfo.append(tag);
+    }
+    kInfo.append(
+      document.createElement("br"),
+      document.createTextNode(`${b}: ${(B.rest.r + off).toFixed(1)}° (rest ${B.rest.r}° + ${(+off).toFixed(1)}°)`)
+    );
+  } else {
+    kInfo.textContent = "no bone selected";
+  }
 
   syncRigAuthorFields();
 }
@@ -795,7 +822,7 @@ function addKeyAt(u) {
     const o = {};
     for (const c of CH) {
       const v = s.bones[n][c];
-      if (Math.abs(v - (c === "s" ? 1 : 0)) > 1e-3) o[c] = +v.toFixed(2);
+      if (Math.abs(v - (c === "s" ? 1 : 0)) > 1e-3) o[c] = +v.toFixed(c === "s" ? 3 : 2);
     }
     if (s.bones[n].sep) o.sep = 1;
     if (s.hide && s.hide[n]) o.hide = 1;
@@ -912,40 +939,48 @@ $("partFileInput").onchange = async e => {
   const files = Array.from(e.target.files || []);
   e.target.value = "";
   if (!files.length) return;
-  mark("addPart" + Math.random());
-  const parent = selBone() || "root";
-  let lastAdded = null;
-  for (const f of files) {
-    const dataUrl = await fileToDataUrl(f);
-    const img = await dataUrlToImage(dataUrl);
-    const w = img.naturalWidth || img.width;
-    const h = img.naturalHeight || img.height;
-    let base = f.name.replace(/\.[^.]+$/, "").replace(/[^a-zA-Z0-9_-]/g, "_") || "part";
-    let key = base;
-    let c = 2;
-    while (state.model.bones[key] || state.assets[key]) key = `${base}_${c++}`;
-    state.assets[key] = dataUrl;
-    state.imgs[key] = img;
-    state.imgSizes[key] = [w, h];
-    const maxZ = Math.max(0, ...Object.values(state.model.bones).map(x => x.z || 0));
-    state.model.bones[key] = {
-      parent,
-      img: key,
-      pivot: [Math.round(w / 2), Math.round(h / 2)],
-      pos: [0, 0],
-      rest: { r: 0, s: 1 },
-      z: maxZ + 1,
-    };
-    lastAdded = key;
+  try {
+    const decoded = [];
+    for (const f of files) {
+      const dataUrl = await fileToDataUrl(f);
+      const img = await dataUrlToImage(dataUrl);
+      decoded.push({ f, dataUrl, img });
+    }
+    mark("addPart" + Math.random());
+    const parent = selBone() || "root";
+    let lastAdded = null;
+    for (const { f, dataUrl, img } of decoded) {
+      const w = img.naturalWidth || img.width;
+      const h = img.naturalHeight || img.height;
+      let base = f.name.replace(/\.[^.]+$/, "").replace(/[^a-zA-Z0-9_-]/g, "_") || "part";
+      let key = base;
+      let c = 2;
+      while (state.model.bones[key] || state.assets[key]) key = `${base}_${c++}`;
+      state.assets[key] = dataUrl;
+      state.imgs[key] = img;
+      state.imgSizes[key] = [w, h];
+      const maxZ = Math.max(0, ...Object.values(state.model.bones).map(x => x.z || 0));
+      state.model.bones[key] = {
+        parent,
+        img: key,
+        pivot: [Math.round(w / 2), Math.round(h / 2)],
+        pos: [0, 0],
+        rest: { r: 0, s: 1 },
+        z: maxZ + 1,
+      };
+      lastAdded = key;
+    }
+    state.model.groups = inferGroups(state.model.bones);
+    stage.clearAlphaCache();
+    recomputeRest();
+    rebuildModelUI(false);
+    if (lastAdded) kBone.value = lastAdded;
+    syncKeyFields();
+    scheduleSave(true);
+    status(`added ${decoded.length} part(s) under ${parent}`);
+  } catch (err) {
+    status("add part failed: " + err.message);
   }
-  state.model.groups = inferGroups(state.model.bones);
-  stage.clearAlphaCache();
-  recomputeRest();
-  rebuildModelUI(false);
-  if (lastAdded) kBone.value = lastAdded;
-  syncKeyFields();
-  scheduleSave(true);
-  status(`added ${files.length} part(s) under ${parent}`);
 };
 
 $("bReplaceImg").onclick = () => $("replaceFileInput").click();
@@ -955,18 +990,25 @@ $("replaceFileInput").onchange = async e => {
   const bName = selBone();
   const b = state.model.bones[bName];
   if (!f || !b) return;
-  mark("swapImg" + bName + Math.random());
-  const dataUrl = await fileToDataUrl(f);
-  const img = await dataUrlToImage(dataUrl);
-  const key = b.img || bName;
-  b.img = key;
-  state.assets[key] = dataUrl;
-  state.imgs[key] = img;
-  state.imgSizes[key] = [img.naturalWidth || img.width, img.naturalHeight || img.height];
-  stage.clearAlphaCache();
-  recomputeRest();
-  scheduleSave(true);
-  status(`replaced image for ${bName}`);
+  try {
+    const dataUrl = await fileToDataUrl(f);
+    const img = await dataUrlToImage(dataUrl);
+    mark("swapImg" + bName + Math.random());
+    // Allocate a unique asset key so sibling bones sharing the old asset are untouched and Undo works cleanly
+    let key = `${bName}_${Date.now().toString(36)}`;
+    let c = 2;
+    while (state.assets[key]) key = `${bName}_${Date.now().toString(36)}_${c++}`;
+    b.img = key;
+    state.assets[key] = dataUrl;
+    state.imgs[key] = img;
+    state.imgSizes[key] = [img.naturalWidth || img.width, img.naturalHeight || img.height];
+    stage.clearAlphaCache();
+    recomputeRest();
+    scheduleSave(true);
+    status(`replaced image for ${bName}`);
+  } catch (err) {
+    status("swap image failed: " + err.message);
+  }
 };
 
 $("bRenameBone").onclick = () => {
@@ -1021,13 +1063,22 @@ $("bDelBone").onclick = () => {
   if (!confirm(`Delete bone "${name}"? Children will be reparented to "${state.model.bones[name].parent || "root"}".`)) return;
   mark("delBone" + Math.random());
   const parent = state.model.bones[name].parent || "root";
+  const Wrest = worldMatrices(state.model, {});
+  const WpNew = Wrest[parent] || ID;
   for (const ch of childrenOf(state.model, name)) {
-    state.model.bones[ch].parent = parent;
+    const cb = state.model.bones[ch];
+    const loc = localChannelsFromWorld(WpNew, Wrest[ch], cb);
+    cb.parent = parent;
+    cb.pos = [+(cb.pos[0] + loc.x).toFixed(1), +(cb.pos[1] + loc.y).toFixed(1)];
+    cb.rest.r = +(cb.rest.r + loc.r).toFixed(2);
+    cb.rest.s = +(cb.rest.s * loc.s).toFixed(3);
   }
   delete state.model.bones[name];
   for (const A of Object.values(state.model.anims)) {
     if (A.keys) A.keys.forEach(k => delete k.p[name]);
   }
+  state.model.meta.floorBones = (state.model.meta.floorBones || []).filter(n => n !== name);
+  state.model.meta.swapPairs = (state.model.meta.swapPairs || []).filter(([a, b]) => a !== name && b !== name);
   state.model.groups = inferGroups(state.model.bones);
   state.hiddenView.delete(name);
   recomputeRest();
@@ -1157,6 +1208,10 @@ $("upFolderInput").onchange = e => {
 };
 
 const upDrop = $("upDrop");
+upDrop.onclick = e => {
+  if (e.target.closest("button, input")) return;
+  $("upFilesInput").click();
+};
 upDrop.ondragover = e => {
   e.preventDefault();
   upDrop.classList.add("over");
@@ -1417,7 +1472,18 @@ kU.onchange = () => {
     syncKeyFields();
     return;
   }
-  const v = Math.min(A.keys[i + 1].u - 0.002, Math.max(A.keys[i - 1].u + 0.002, +kU.value));
+  const raw = +kU.value;
+  if (!Number.isFinite(raw)) {
+    syncKeyFields();
+    return;
+  }
+  const minU = A.keys[i - 1].u + 0.002;
+  const maxU = A.keys[i + 1].u - 0.002;
+  if (minU > maxU) {
+    syncKeyFields();
+    return;
+  }
+  const v = Math.min(maxU, Math.max(minU, raw));
   mark("u");
   k.u = +v.toFixed(3);
   scheduleSave();
@@ -1426,19 +1492,20 @@ kU.onchange = () => {
 };
 $("kZup").onclick = () => zStep(1);
 $("kZdn").onclick = () => zStep(-1);
-$("kAdd").onclick = () => {
+function addOrSelectKeyAt(u) {
   const A = state.model.anims[state.curAnim];
   if (!A || !A.keys) return status("physics clip: no keys");
-  const u = +(+kScrub.value).toFixed(3);
-  const ex = A.keys.findIndex(k => Math.abs(k.u - u) < 1e-3);
+  const uq = +u.toFixed(3);
+  const ex = A.keys.findIndex(k => Math.abs(k.u - uq) < 1e-3);
   if (ex >= 0) {
     selectKey(ex);
     return status("selected existing key");
   }
   mark("add" + Math.random());
-  addKeyAt(u);
-  status(`added key at t=${(u * A.dur).toFixed(2)}s`);
-};
+  addKeyAt(uq);
+  status(`added key at t=${(uq * A.dur).toFixed(2)}s`);
+}
+$("kAdd").onclick = () => addOrSelectKeyAt(+kScrub.value);
 $("kDel").onclick = () => {
   const A = state.model.anims[state.curAnim];
   const i = kKey.selectedIndex;
@@ -1475,7 +1542,7 @@ $("kCopy").onclick = () => {
           const o = {};
           for (const c of CH) {
             const v = s.bones[n][c];
-            if (Math.abs(v - (c === "s" ? 1 : 0)) > 1e-3) o[c] = +v.toFixed(2);
+            if (Math.abs(v - (c === "s" ? 1 : 0)) > 1e-3) o[c] = +v.toFixed(c === "s" ? 3 : 2);
           }
           if (s.bones[n].sep) o.sep = 1;
           if (s.hide && s.hide[n]) o.hide = 1;
@@ -1537,8 +1604,9 @@ $("kBonePaste").onclick = () => {
   const k = editKey();
   if (!k) return;
   const b = selBone();
-  k.p[b] = clone(BCLIP);
-  for (const c of CH) if (k.p[b][c] !== undefined) setCh(k, b, c, k.p[b][c]);
+  const src = clone(BCLIP);
+  k.p[b] = clone(src);
+  for (const c of CH) if (src[c] !== undefined) setCh(k, b, c, src[c]);
   loopSync(k);
   scheduleSave(true);
   syncEditor(true);
@@ -1555,9 +1623,10 @@ kScrub.oninput = () => {
   if (!A) return;
   state.paused = true;
   state.blendT = 1;
-  state.t = +kScrub.value * A.dur;
-  $("kT").textContent = state.t.toFixed(2) + "s";
-  kKey.selectedIndex = A.keys ? A.keys.findIndex(k => Math.abs(k.u - +kScrub.value) < 0.006) : -1;
+  const u = +kScrub.value;
+  state.t = A.loop && u >= 1 ? A.dur - 1e-4 : u * A.dur;
+  $("kT").textContent = (u * A.dur).toFixed(2) + "s";
+  kKey.selectedIndex = A.keys ? A.keys.findIndex(k => Math.abs(k.u - u) < 0.006) : -1;
   syncKeyFields();
   needDraw();
 };
@@ -1608,10 +1677,12 @@ $("bSoloBone").onclick = () => {
 
 // Export / Import JSON & PNGs
 function downloadText(filename, text, type = "application/json") {
+  const url = URL.createObjectURL(new Blob([text], { type }));
   const a = document.createElement("a");
-  a.href = URL.createObjectURL(new Blob([text], { type }));
+  a.href = url;
   a.download = filename;
   a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 $("exportJson").onclick = () => {
   const s = JSON.stringify(state.model, null, 2);
@@ -1669,8 +1740,8 @@ $("exportLimbs").onclick = () => {
     for (const n of imageBones(state.model)) {
       if (state.hiddenView.has(n) || (pose.hide && pose.hide[n])) continue;
       const l = document.createElement("a");
-      l.href = stage.renderExport(state.curAnim, state.t, n);
-      l.download = `${state.model.meta.name}-${state.curAnim}-${n}.png`;
+      l.href = stage.renderExport(state.curAnim, state.t, n, state.edit);
+      l.download = `${state.model.meta.name}-${state.edit ? "rest" : state.curAnim}-${n}.png`;
       l.textContent = n + ".png";
       box.appendChild(l);
     }
@@ -1717,12 +1788,7 @@ $("bSlow").onclick = () => {
   $("speed").value = v;
   $("speed").oninput();
 };
-$("bAdd").onclick = () => {
-  const A = state.model.anims[state.curAnim];
-  if (!A || !A.keys) return status("physics clip: no keys");
-  mark("add" + Math.random());
-  addKeyAt(+curU().toFixed(3));
-};
+$("bAdd").onclick = () => addOrSelectKeyAt(curU());
 $("tRotate").onclick = () => {
   state.tool = "rotate";
   needDraw();
@@ -1831,13 +1897,17 @@ addEventListener("keydown", e => {
 // On-demand Render Loop (0% idle CPU) & Boot
 // ---------------------------------------------------------------------------
 function frame(now) {
-  const dt = Math.min(0.05, (now - lastFrame) / 1000) * state.speed;
+  rafId = 0;
+  const dt = Math.min(0.05, Math.max(0, (now - lastFrame) / 1000)) * state.speed;
   lastFrame = now;
   const A = state.model.anims[state.curAnim];
-  if (!state.edit && !state.paused && A) {
+  const playing = !state.edit && !state.paused && !!A;
+  if (playing) {
     state.t += dt;
     if (state.blendT < 1) state.blendT = Math.min(1, state.blendT + dt / 0.12);
-    if (!A.loop && state.t >= A.dur) {
+    if (A.loop && A.dur > 0) {
+      state.t = ((state.t % A.dur) + A.dur) % A.dur;
+    } else if (!A.loop && state.t >= A.dur) {
       state.t = A.dur;
       state.paused = true;
     }
@@ -1850,7 +1920,9 @@ function frame(now) {
     timeline.draw();
     updateBar();
   }
-  requestAnimationFrame(frame);
+  if (state.dirty || (!state.edit && !state.paused && !!A)) {
+    rafId = requestAnimationFrame(frame);
+  }
 }
 
 async function boot() {
@@ -1860,7 +1932,7 @@ async function boot() {
   if (qSample) {
     try {
       await loadBuiltInSample(qSample);
-      requestAnimationFrame(frame);
+      needDraw();
       return;
     } catch {
       // fall through
@@ -1873,7 +1945,7 @@ async function boot() {
       if (rec) {
         await activateModel({ id: rec.id, model: rec.model, assets: rec.assets, saveToDb: false });
         status(`restored "${rec.name}" from browser library`);
-        requestAnimationFrame(frame);
+        needDraw();
         return;
       }
     }
@@ -1882,7 +1954,7 @@ async function boot() {
   }
   try {
     await loadBuiltInSample("skeleton-boss");
-    requestAnimationFrame(frame);
+    needDraw();
     return;
   } catch {
     // fallback to procedural dummy (e.g. file:// without HTTP)
@@ -1894,7 +1966,7 @@ async function boot() {
     saveToDb: false,
   });
   status('ready — click "+ upload" or drop PNGs / Parts Sheet / rig.json onto canvas');
-  requestAnimationFrame(frame);
+  needDraw();
 }
 
 boot();

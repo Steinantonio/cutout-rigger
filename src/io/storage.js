@@ -204,6 +204,7 @@ export async function importFromFiles(
     const baseName = stripExt(rigEntry.file.name).replace(/\.rigpack$/i, "");
     const derivedName = modelName || baseName || "imported-model";
     const model = normalizeProject(rigEntry.data, derivedName);
+    if (modelName) model.meta.name = modelName;
 
     const assets = {
       ...(rigEntry.data.assets && typeof rigEntry.data.assets === "object" ? rigEntry.data.assets : {}),

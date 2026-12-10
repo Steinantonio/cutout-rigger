@@ -427,11 +427,13 @@ export function createStage({ cv, cvWrap, getState, callbacks = {} }) {
     // Onion skin (previous & next keyframes)
     if (st.onion && !st.edit && A && !A.physics && A.keys && A.keys.length > 1) {
       const K = A.keys;
-      const u = clamp(A.dur > 0 ? st.t / A.dur : 0, 0, 1);
+      const rawU = A.dur > 0 ? st.t / A.dur : 0;
+      const u = A.loop ? ((rawU % 1) + 1) % 1 : clamp(rawU, 0, 1);
       let prevIdx = -1;
       let nextIdx = -1;
       if (
         st.paused &&
+        Number.isInteger(st.selKey) &&
         st.selKey >= 0 &&
         st.selKey < K.length &&
         Math.abs(u - K[st.selKey].u) < 0.01
@@ -904,7 +906,10 @@ export function createStage({ cv, cvWrap, getState, callbacks = {} }) {
     }
 
     if (drag.kind === "editPos" || drag.kind === "editPivot") {
-      drag.started = true;
+      if (!drag.started) {
+        drag.started = true;
+        callbacks.onStartEditDrag?.(drag.bone);
+      }
       const b = st.model.bones[drag.bone];
       const wdx = (mx - drag.sx) / drag.V[0];
       const wdy = (my - drag.sy) / drag.V[3];
@@ -1007,7 +1012,7 @@ export function createStage({ cv, cvWrap, getState, callbacks = {} }) {
     draw();
   }
 
-  function renderExport(animName, time, onlyBone = null) {
+  function renderExport(animName, time, onlyBone = null, useRestPose = false) {
     const st = getState();
     const model = st?.model;
     if (!model) return null;
@@ -1028,7 +1033,9 @@ export function createStage({ cv, cvWrap, getState, callbacks = {} }) {
     oc.height = size;
     const octx = oc.getContext("2d");
 
-    const pose = getPose(model, animName, time, st.restW, st.floor, st.imgSizes);
+    const pose = useRestPose
+      ? keyPose(model, { p: {} })
+      : getPose(model, animName, time, st.restW, st.floor, st.imgSizes);
     drawPose(octx, V_exp, pose, 1, {
       spread: 0,
       viewFilter: null,

@@ -111,7 +111,8 @@ export function keyPose(model, K) {
 export function samplePose(model, animName, t) {
   const A = model.anims[animName];
   if (!A || !A.keys || !A.keys.length) return keyPose(model, { p: {} });
-  let u = t / A.dur;
+  const dur = Number.isFinite(A.dur) && A.dur > 0 ? A.dur : 1;
+  let u = t / dur;
   u = A.loop ? ((u % 1) + 1) % 1 : Math.min(Math.max(u, 0), 1);
   const K = A.keys;
   let i = 0;
@@ -201,7 +202,8 @@ export function physicsPose(model, animName, t, restW, floor, imgSizes) {
   });
 
   const dt = 1 / 120;
-  const steps = Math.floor(Math.max(0, t) / dt);
+  const maxSteps = 1200; // cap at 10s of sim so extreme/looping t never hangs
+  const steps = Math.min(maxSteps, Math.floor(Math.max(0, Number.isFinite(t) ? t : 0) / dt));
   const G = cfg.gravity || 2600;
   for (let k = 0; k < steps; k++) {
     const time = k * dt;
