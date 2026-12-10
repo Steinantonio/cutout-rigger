@@ -1421,9 +1421,12 @@ $("bAnimDel").onclick = () => {
 const uploadModal = $("uploadModal");
 let pendingFiles = [];
 
+let autoFilledUpName = "";
+
 function openUploadModal(prefillFiles = []) {
   pendingFiles = Array.from(prefillFiles);
   $("upName").value = "";
+  autoFilledUpName = "";
   $("upStatus").textContent = "";
   refreshPendingFiles();
   uploadModal.hidden = false;
@@ -1432,12 +1435,13 @@ function openUploadModal(prefillFiles = []) {
 function closeUploadModal() {
   uploadModal.hidden = true;
   pendingFiles = [];
+  autoFilledUpName = "";
 }
 
 function mergePendingFiles(addedFiles) {
   const map = new Map();
-  for (const f of pendingFiles) map.set(`${f.webkitRelativePath || f.name}::${f.size}`, f);
-  for (const f of Array.from(addedFiles || [])) map.set(`${f.webkitRelativePath || f.name}::${f.size}`, f);
+  for (const f of pendingFiles) map.set(f.webkitRelativePath || f.name, f);
+  for (const f of Array.from(addedFiles || [])) map.set(f.webkitRelativePath || f.name, f);
   pendingFiles = Array.from(map.values());
   refreshPendingFiles();
 }
@@ -1447,27 +1451,48 @@ function refreshPendingFiles() {
   const hintEl = $("upRigHint");
   const btn = $("upImport");
   if (!pendingFiles.length) {
-    listEl.textContent = "No files selected yet.";
-    hintEl.textContent = "Pick a creature folder (e.g. skeleton-knight) or attach rig-seed.json + parts/*.png separately.";
+    hintEl.textContent = "No files queued yet.";
+    listEl.textContent = "";
     btn.disabled = true;
     return;
   }
   const active = pendingFiles.filter(f => !/(^|[\\/])previews[\\/]/i.test(f.webkitRelativePath || f.name));
+  if (!active.length) {
+    hintEl.textContent = "Only preview images queued (ignored) — add rig-seed.json, rig.json, or part PNGs.";
+    listEl.textContent = `${pendingFiles.length} preview file(s) ignored.`;
+    btn.disabled = true;
+    return;
+  }
   const rigJson = active.find(f => /^(rig|rig-seed)\.json$|\.(rig|rigpack)\.json$/i.test(f.name));
   const imgCount = active.filter(f => /\.(png|webp|jpe?g|gif)$/i.test(f.name) || f.type?.startsWith("image/")).length;
   const preview = active.slice(0, 6).map(f => f.name).join(", ");
   const extra = active.length > 6 ? ` (+${active.length - 6} more)` : "";
   listEl.textContent = `${active.length} file(s): ${preview}${extra}`;
   if (rigJson) {
-    hintEl.textContent = `Pre-wired rig ready: ${rigJson.name} + ${imgCount} part image(s) (hierarchy, pivots, z, flip, groups & idle clip).`;
+    hintEl.textContent = `Pre-wired rig queued: ${rigJson.name} + ${imgCount} part image(s) (hierarchy, pivots, z, flip, groups & idle clip).`;
   } else {
-    hintEl.textContent = `${imgCount} image(s) selected — no rig-seed.json / rig.json attached (will create flat rig or auto-slice sheet).`;
+    hintEl.textContent = `${imgCount} image(s) queued — add rig-seed.json / rig.json for pre-wired rig, or import as flat parts / auto-sliced sheet.`;
   }
-  if (!$("upName").value) {
-    const relFolder = String(active[0]?.webkitRelativePath || "").split(/[\\/]/)[0] || "";
-    const first = (active[0]?.name || "").replace(/\.[^.]+$/, "").replace(/\.rigpack$/i, "");
-    if (relFolder) $("upName").value = relFolder;
-    else if (first && !/^(rig|rig-seed|crops|cut|rig-config)$/i.test(first)) $("upName").value = first;
+  const nameInput = $("upName");
+  const isUntouchedOrAuto = !nameInput.value || nameInput.value === autoFilledUpName;
+  if (isUntouchedOrAuto) {
+    if (rigJson) {
+      const base = rigJson.name.replace(/\.[^.]+$/, "").replace(/\.(rig|rigpack)$/i, "");
+      if (base && !/^(rig|rig-seed|crops|cut|rig-config)$/i.test(base)) {
+        nameInput.value = base;
+        autoFilledUpName = base;
+      } else {
+        // Leave blank so importFromFiles uses rig-seed.json's creature / meta.name
+        nameInput.value = "";
+        autoFilledUpName = "";
+      }
+    } else if (active.length === 1) {
+      const first = (active[0]?.name || "").replace(/\.[^.]+$/, "").replace(/\.(rig|rigpack)$/i, "");
+      if (first && !/^(rig|rig-seed|crops|cut|rig-config)$/i.test(first)) {
+        nameInput.value = first;
+        autoFilledUpName = first;
+      }
+    }
   }
   btn.disabled = false;
 }
@@ -1475,9 +1500,6 @@ function refreshPendingFiles() {
 $("bUploadOpen").onclick = () => openUploadModal();
 $("bUploadClose").onclick = $("upCancel").onclick = closeUploadModal;
 $("upPickFiles").onclick = () => $("upFilesInput").click();
-$("upPickFolder").onclick = () => $("upFolderInput").click();
-$("upPickRigJson").onclick = () => $("upRigJsonInput").click();
-$("upPickPartPngs").onclick = () => $("upPartPngsInput").click();
 $("upClearFiles").onclick = () => {
   pendingFiles = [];
   $("upName").value = "";
@@ -1501,20 +1523,6 @@ $("upTrySampleSheet").onclick = async () => {
   }
 };
 $("upFilesInput").onchange = e => {
-  pendingFiles = Array.from(e.target.files || []);
-  e.target.value = "";
-  refreshPendingFiles();
-};
-$("upFolderInput").onchange = e => {
-  pendingFiles = Array.from(e.target.files || []);
-  e.target.value = "";
-  refreshPendingFiles();
-};
-$("upRigJsonInput").onchange = e => {
-  mergePendingFiles(e.target.files);
-  e.target.value = "";
-};
-$("upPartPngsInput").onchange = e => {
   mergePendingFiles(e.target.files);
   e.target.value = "";
 };
@@ -1533,8 +1541,7 @@ upDrop.ondrop = e => {
   e.preventDefault();
   upDrop.classList.remove("over");
   if (e.dataTransfer?.files?.length) {
-    pendingFiles = Array.from(e.dataTransfer.files);
-    refreshPendingFiles();
+    mergePendingFiles(e.dataTransfer.files);
   }
 };
 

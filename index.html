@@ -284,28 +284,18 @@
       <b>Upload Model</b>
       <button id="bUploadClose" type="button">&times;</button>
     </div>
-    <p class="info">Upload a <b>pre-wired rig</b> (<code>rig-seed.json</code> / <code>rig.json</code> + <code>parts/*.png</code> or creature folder), separate PNG/WebP limb parts, a single transparent Parts Sheet, or a <code>.rigpack.json</code> bundle.</p>
-    <label>model name <input id="upName" type="text" placeholder="auto-detected from rig-seed.json or folder"></label>
-    <fieldset><legend>pre-wired rig (rig-seed.json / rig.json + parts)</legend>
-      <div class="row">
-        <button id="upPickFolder" type="button" class="accent" title="pick a creature folder containing rig-seed.json (or rig.json) and parts/*.png">1-click Creature Folder</button>
-        <button id="upPickRigJson" type="button" title="pick rig-seed.json, rig.json or .rigpack.json">+ rig-seed / rig.json</button>
-        <button id="upPickPartPngs" type="button" title="add parts/*.png to pair with the selected rig JSON">+ parts PNGs</button>
-      </div>
-      <div id="upRigHint" class="info">Pick a creature folder (e.g. <code>skeleton-knight</code>) or attach <code>rig-seed.json</code> + <code>parts/*.png</code> separately.</div>
-    </fieldset>
+    <p class="info">Drop or select <b>multiple files in one upload</b>: <code>rig-seed.json</code> / <code>rig.json</code> + <code>parts/*.png</code>, separate PNG parts, a Parts Sheet, or a <code>.rigpack.json</code>. Adding more files appends to the list until you click <b>import model</b>.</p>
+    <label>model name <input id="upName" type="text" placeholder="auto-detected from rig-seed.json or file name"></label>
     <div id="upDrop" class="dropzone">
-      <strong>Drop files here</strong> or browse raw PNGs / Parts Sheet
+      <strong>Drop files here</strong> (you can drop JSON + PNGs together or in batches)
       <div class="row" style="justify-content:center;margin-top:8px">
-        <button id="upPickFiles" type="button">Select Files (PNG / JSON)</button>
+        <button id="upPickFiles" type="button" class="accent">Add Files (JSON + PNGs)</button>
         <button id="upTrySampleSheet" type="button" title="fetch bundled boss-parts-sheet.webp and test alpha auto-slicer">Try Sample Sheet</button>
         <button id="upClearFiles" type="button">Clear</button>
       </div>
       <input id="upFilesInput" type="file" accept="image/*,.json" multiple hidden>
-      <input id="upFolderInput" type="file" webkitdirectory multiple hidden>
-      <input id="upRigJsonInput" type="file" accept=".json,application/json" hidden>
-      <input id="upPartPngsInput" type="file" accept="image/*" multiple hidden>
-      <div id="upFileList" class="info" style="margin-top:6px">No files selected yet.</div>
+      <div id="upRigHint" class="info" style="margin-top:6px">No files queued yet.</div>
+      <div id="upFileList" class="info" style="margin-top:2px"></div>
     </div>
     <fieldset><legend>parts sheet auto-slice (when uploading 1 image)</legend>
       <label><input id="upSliceSheet" type="checkbox" checked> auto-split transparent sheet into separate limb parts</label>

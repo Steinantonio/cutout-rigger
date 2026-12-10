@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 
 import { ID, T, R, S, mul, apply, invLin, nearEquiv, boneWorldTRS, localChannelsFromWorld, EASE } from "../src/core/math.js";
@@ -24,6 +25,7 @@ import { buildRigPack, importFromFiles } from "../src/io/storage.js";
 import { extractJsonFromReply, validateClipPatch, validateHierarchyPatch } from "../src/io/ai-assist.js";
 import { quantizeTime, getChainForBone, solveTwoBoneIK, computeFloorPinDeltaY } from "../src/core/ik.js";
 import { computeSheetLayout, buildRuntimeJson, buildDragonBonesJson, renderSpritesheet } from "../src/io/exporters.js";
+import { packCreatureFolder } from "../scripts/pack-rig.mjs";
 
 test("math edge cases: singular invLin, nearEquiv, zero-scale localChannelsFromWorld, EASE endpoints", () => {
   const sing = invLin([0, 0, 0, 0, 5, 6], 10, 20);
@@ -543,4 +545,61 @@ test("Weapon tools: 2-click calibrateBoneFromGripTip, noInheritRot, and boneFxFi
     boneFxFilter({ bri: 88, con: 115, sat: 90, hue: -12 }),
     "brightness(88%) contrast(115%) saturate(90%) hue-rotate(-12deg)"
   );
+});
+
+test("importFromFiles strips UTF-8 BOM from rig-seed.json and reports missing PNGs", async () => {
+  const seed = {
+    creature: "bom-goblin",
+    bones: {
+      root: { parent: null, img: null, pivot: [0, 0], pos: [0, 0], rest: { r: 0, s: 1 }, z: 0 },
+      torso: { parent: "root", img: "body", pivot: [32, 32], pos: [0, 0], rest: { r: 0, s: 1 }, z: 2 },
+      head: { parent: "torso", img: "skull", pivot: [16, 16], pos: [32, 0], rest: { r: 0, s: 1 }, z: 3 },
+    },
+  };
+  const bomFile = {
+    name: "rig-seed.json",
+    type: "application/json",
+    text: async () => "\uFEFF" + JSON.stringify(seed),
+  };
+  const res = await importFromFiles([bomFile]);
+  assert.equal(res.mode, "project");
+  assert.equal(res.model.meta.name, "bom-goblin");
+  assert.match(res.note, /missing \d+ PNG/i);
+  assert.match(res.note, /body/);
+  assert.match(res.note, /skull/);
+});
+
+test("packCreatureFolder packs BOM-prefixed rig-seed.json + parts/*.png into valid .rigpack.json", () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "cutout-pack-"));
+  try {
+    const partsDir = path.join(tmp, "parts");
+    fs.mkdirSync(partsDir, { recursive: true });
+    const seed = {
+      creature: "cave/orc:boss",
+      bones: {
+        root: { parent: null, img: null, pivot: [0, 0], pos: [0, 0], rest: { r: 0, s: 1 }, z: 0 },
+        torso: { parent: "root", img: "body", pivot: [10, 10], pos: [0, 0], rest: { r: 0, s: 1 }, z: 2 },
+        club: { parent: "torso", img: "missingClub", pivot: [5, 5], pos: [10, 0], rest: { r: 0, s: 1 }, z: 3 },
+      },
+    };
+    fs.writeFileSync(path.join(tmp, "rig-seed.json"), "\uFEFF" + JSON.stringify(seed), "utf8");
+    // Minimal 1x1 transparent PNG bytes
+    const tinyPng = Buffer.from(
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
+      "base64"
+    );
+    fs.writeFileSync(path.join(partsDir, "body.png"), tinyPng);
+
+    const res = packCreatureFolder(tmp);
+    assert.ok(fs.existsSync(res.dest));
+    assert.equal(path.basename(res.dest), "cave_orc_boss.rigpack.json");
+    assert.equal(res.parts, 1);
+    assert.deepEqual(res.missing, ["missingClub"]);
+
+    const packed = JSON.parse(fs.readFileSync(res.dest, "utf8"));
+    assert.equal(packed.version, 3);
+    assert.ok(packed.assets.body.startsWith("data:image/png;base64,"));
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
 });
