@@ -11,7 +11,7 @@
   <div class="brand-row">
     <b>Cutout Rigger</b>
     <span class="badge">dev</span>
-    <small title="1-9 anims · space play · S slow · R/M/V tools · U detach · I isolate · E edit · P pivots · , . keys · A/D rotate · ctrl+Z/Y undo · ctrl+S save">(keys)</small>
+    <small title="1-9 anims · space play · S slow · R/M/K/V tools · U detach · I isolate · E edit · P pivots · [ ] Z-order · , . keys · A/D rotate · ctrl+Z/Y undo · ctrl+S save">(keys)</small>
   </div>
 
   <fieldset><legend>model &amp; upload</legend>
@@ -80,9 +80,11 @@
         <button id="kCopy">copy pose</button>
         <button id="kPaste">paste pose</button>
         <button id="kSwap">swap L/R</button>
+        <button id="kMirrorPose" title="mirror entire pose horizontally (swap L/R & flip x/r)">mirror pose</button>
       </div>
       <label><input id="kTint" type="checkbox"> red hurt tint on this key</label>
       <label title="an edit between keys adds a key at t"><input id="kAuto" type="checkbox" checked> auto-key</label>
+      <label title="keep animation playing while tweaking sliders, Z-order, mirror, or dragging"><input id="kLiveEdit" type="checkbox" checked> live edit while playing</label>
       <label title="loops: first key = last key"><input id="kLoopSync" type="checkbox" checked> loop sync</label>
     </details>
   </fieldset>
@@ -90,7 +92,21 @@
   <fieldset><legend>bone <select id="kBone"></select></legend>
     <div id="kInfo" class="info"></div>
     <div id="chRows"></div>
-    <label>draw order: <button id="kZup">z up</button><button id="kZdn">z down</button> <span id="kZv"></span></label>
+    <div class="row">
+      <span class="cl">key Z</span>
+      <button id="kZdn" title="send backward in this key ([)">z &minus;</button>
+      <input id="kZNum" type="number" step="0.5" title="draw order in this key">
+      <button id="kZup" title="bring forward in this key (])">z +</button>
+      <button id="kZReset" title="clear key Z override">rest</button>
+      <span id="kZv"></span>
+    </div>
+    <div class="row">
+      <span class="cl">base Z</span>
+      <button id="bRestZDn" title="send bone backward in all clips">z &minus;</button>
+      <input id="bRestZNum" type="number" step="0.5" title="base draw order (all clips)">
+      <button id="bRestZUp" title="bring bone forward in all clips">z +</button>
+      <button id="bMirrorPos" title="mirror selected bone X position & angle across character center">mirror pos</button>
+    </div>
     <div class="row">
       <button id="kBoneReset">reset key</button>
       <button id="kBoneCopy">copy</button>
@@ -113,6 +129,32 @@
     </details>
   </fieldset>
 
+  <details id="aiDetails"><summary>AI assist (local / BYOK)</summary>
+    <div class="row">
+      <span class="cl">preset</span>
+      <select id="aiPreset" style="flex:1">
+        <option value="ollama">Ollama (local)</option>
+        <option value="lmstudio">LM Studio (local)</option>
+        <option value="byok">BYOK OpenAI-compatible</option>
+      </select>
+    </div>
+    <label>endpoint <input id="aiBaseUrl" type="text" style="width:100%" value="http://127.0.0.1:11434/v1"></label>
+    <div class="row">
+      <input id="aiModel" type="text" style="flex:1" placeholder="model name" value="qwen2.5-coder:7b">
+      <input id="aiKey" type="password" style="width:110px" placeholder="API key (opt)">
+    </div>
+    <div class="row">
+      <select id="aiTask" style="flex:1">
+        <option value="generate_clip">generate new clip</option>
+        <option value="polish_clip">polish current clip</option>
+        <option value="suggest_hierarchy">suggest hierarchy &amp; Z</option>
+      </select>
+      <button id="bAiRun" class="accent">run AI</button>
+    </div>
+    <textarea id="aiPrompt" style="height:54px" placeholder="e.g. heavy 0.85s overhead sword cleave with anticipation and recoil"></textarea>
+    <small id="aiStatus"></small>
+  </details>
+
   <details id="exportDetails"><summary>export / import JSON</summary>
     <div class="row">
       <button id="exportJson">rig.json</button>
@@ -125,6 +167,7 @@
   </details>
   <small id="status"></small>
 </aside>
+<div id="sideSplitter" class="splitter-v" title="drag to resize sidebar"></div>
 
 <div id="stage">
   <div id="bar">
@@ -140,6 +183,7 @@
     <span class="sep"></span>
     <button id="tRotate" class="on" title="rotate part around joint (R)">&#10227; rot</button>
     <button id="tMove" title="move part / shift+drag / right-drag (M)">&#10021; move</button>
+    <button id="tScale" title="scale part / drag corners of selected box (K)">&#10530; scale</button>
     <button id="tPan" title="pan view / middle-drag (V)">&#9995; pan</button>
     <span class="sep"></span>
     <button id="bDetachBar" title="detach/re-attach selected limb (U)">detach</button>
@@ -157,6 +201,7 @@
     <canvas id="cv" width="1100" height="800"></canvas>
     <div id="dropOverlay" hidden>Drop PNG parts, Parts Sheet, rig.json or .rigpack.json to load model</div>
   </div>
+  <div id="tlSplitter" class="splitter-h" title="drag to resize timeline"></div>
   <div id="tlWrap"><canvas id="tl" width="1100" height="54"></canvas></div>
 </div>
 

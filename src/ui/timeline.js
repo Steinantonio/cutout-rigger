@@ -101,17 +101,18 @@ export function createTimeline({ tl, tlWrap, getState, callbacks = {} }) {
         ctx.fillRect(Math.min(x0, x1), ty - 3, Math.abs(x1 - x0), 6);
       }
 
+      const isSelKey = i => i === st.selKey || K[i] === st.selKey;
       // Draw keyframe diamonds (selected drawn last so it sits on top)
       const order = K.map((_, i) => i).sort((a, b) => {
-        if (a === st.selKey) return 1;
-        if (b === st.selKey) return -1;
+        if (isSelKey(a)) return 1;
+        if (isSelKey(b)) return -1;
         return 0;
       });
 
       for (const i of order) {
         const k = K[i];
         const x = uToX(k.u);
-        const isSel = i === st.selKey;
+        const isSel = isSelKey(i);
         const isHov = i === hoverIdx;
         const isSpin = spinKeys.has(i);
         const detached = !!(selBone && isSep(model, k.p, selBone));
@@ -200,7 +201,9 @@ export function createTimeline({ tl, tlWrap, getState, callbacks = {} }) {
 
   function canvasXY(e) {
     const r = tl.getBoundingClientRect();
-    return [e.clientX - r.left, e.clientY - r.top];
+    const sx = r.width > 0 ? W / r.width : 1;
+    const sy = r.height > 0 ? H / r.height : 1;
+    return [(e.clientX - r.left) * sx, (e.clientY - r.top) * sy];
   }
 
   function hitKey(mx, my) {
@@ -214,7 +217,8 @@ export function createTimeline({ tl, tlWrap, getState, callbacks = {} }) {
     let bestDist = KEY_HIT_R;
     for (let i = 0; i < A.keys.length; i++) {
       const d = Math.abs(mx - uToX(A.keys[i].u));
-      if (d <= bestDist || (d <= KEY_HIT_R && i === st.selKey && d <= bestDist + 2)) {
+      const isSel = i === st.selKey || A.keys[i] === st.selKey;
+      if (d <= bestDist || (d <= KEY_HIT_R && isSel && d <= bestDist + 2)) {
         best = i;
         bestDist = d;
       }
@@ -315,14 +319,27 @@ export function createTimeline({ tl, tlWrap, getState, callbacks = {} }) {
     }
   }
 
+  let resizeRaf = 0;
   function resize() {
     const r = tlWrap.getBoundingClientRect();
-    W = Math.max(200, Math.round(r.width));
-    H = Math.max(44, Math.round(r.height));
-    DPR = Math.min(window.devicePixelRatio || 1, 2);
-    tl.width = Math.round(W * DPR);
-    tl.height = Math.round(H * DPR);
-    draw();
+    if (r.width < 1 || r.height < 1) return;
+    const nextW = Math.max(120, Math.round(r.width));
+    const nextH = Math.max(40, Math.round(r.height));
+    const nextDpr = Math.min(window.devicePixelRatio || 1, 2);
+    const bw = Math.round(nextW * nextDpr);
+    const bh = Math.round(nextH * nextDpr);
+    if (nextW === W && nextH === H && nextDpr === DPR && tl.width === bw && tl.height === bh) return;
+    W = nextW;
+    H = nextH;
+    DPR = nextDpr;
+    tl.width = bw;
+    tl.height = bh;
+    if (!resizeRaf) {
+      resizeRaf = requestAnimationFrame(() => {
+        resizeRaf = 0;
+        draw();
+      });
+    }
   }
 
   tl.addEventListener("pointerdown", onPointerDown);
@@ -330,9 +347,10 @@ export function createTimeline({ tl, tlWrap, getState, callbacks = {} }) {
   tl.addEventListener("pointerup", onPointerUp);
   tl.addEventListener("pointercancel", onPointerUp);
   tl.addEventListener("pointerleave", onPointerLeave);
+  window.addEventListener("resize", resize);
 
   if (typeof ResizeObserver !== "undefined" && tlWrap) {
-    new ResizeObserver(resize).observe(tlWrap);
+    new ResizeObserver(() => resize()).observe(tlWrap);
   }
 
   return { resize, draw };

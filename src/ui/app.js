@@ -1,6 +1,6 @@
 // Main application controller — ties core math/pose, IO/upload/library, stage, timeline, and authoring UI
 
-import { ID, clone, nearEquiv, localChannelsFromWorld, EASE_NAMES } from "../core/math.js";
+import { ID, T, R, S, mul, clone, nearEquiv, boneWorldTRS, localChannelsFromWorld, EASE_NAMES } from "../core/math.js";
 import {
   CH,
   normalizeProject,
@@ -36,6 +36,7 @@ import {
 } from "../io/storage.js";
 import { createStage } from "./stage.js";
 import { createTimeline } from "./timeline.js";
+import { AI_PRESETS, runLocalAiAssist } from "../io/ai-assist.js";
 
 const $ = id => document.getElementById(id);
 
@@ -321,26 +322,46 @@ function editKey() {
     status("physics clip: no keyframes to edit");
     return null;
   }
+  const livePlaying = !state.paused && $("kLiveEdit")?.checked;
   if (state.edit) {
     state.edit = editEl.checked = false;
     status("left edit mode to pose animation");
   }
   if (!selKey()) {
     const u = curU();
-    const near = A.keys.findIndex(q => Math.abs(q.u - u) < 0.006);
-    if (near >= 0) selectKey(near);
-    else if ($("kAuto").checked) {
-      addKeyAt(+u.toFixed(3));
+    const nearTol = livePlaying ? 0.03 : 0.006;
+    let near = A.keys.findIndex(q => Math.abs(q.u - u) < nearTol);
+    if (near >= 0) {
+      if (livePlaying) {
+        kKey.selectedIndex = near;
+        syncKeyFields();
+      } else {
+        selectKey(near);
+      }
+    } else if ($("kAuto").checked) {
+      addKeyAt(+u.toFixed(3), { keepPlaying: livePlaying });
       status(`auto-key added at t=${(u * A.dur).toFixed(2)}s`);
+    } else if (livePlaying) {
+      // Pick closest key while playing so live edits never stall
+      let best = 0;
+      let bestD = Infinity;
+      A.keys.forEach((q, idx) => {
+        const d = Math.abs(q.u - u);
+        if (d < bestD) { bestD = d; best = idx; }
+      });
+      kKey.selectedIndex = best;
+      syncKeyFields();
     } else {
       status("select a keyframe first (or enable auto-key)");
       return null;
     }
   }
   const k = selKey();
-  state.paused = true;
-  state.blendT = 1;
-  state.t = keyT(k);
+  if (!livePlaying) {
+    state.paused = true;
+    state.blendT = 1;
+    state.t = keyT(k);
+  }
   return k;
 }
 
@@ -385,6 +406,9 @@ const stage = createStage({
       const k = editKey();
       syncKeyFields();
       return k;
+    },
+    onStartEditDrag(boneName) {
+      mark("rig" + boneName + Math.random());
     },
     onPoseChange(k) {
       loopSync(k);
@@ -549,7 +573,7 @@ function syncScrub() {
   const A = state.model.anims[state.curAnim];
   if (!A) return;
   const k = selKey();
-  const u = k ? k.u : curU();
+  const u = !state.paused || !k ? curU() : k.u;
   kScrub.value = u;
   $("kT").textContent = (u * A.dur).toFixed(2) + "s";
 }
@@ -624,7 +648,18 @@ function syncKeyFields() {
   $("bDetach").disabled = $("bDetachBar").disabled = $("bSnapJoint").disabled = phys || !B || !B.parent;
 
   const z = B ? (k ? keyPose(state.model, k).z[b] : B.z) : 0;
-  $("kZv").textContent = phys || !B ? "" : "z=" + z + (k && k.p[b]?.z !== undefined ? " (key)" : " (rest)");
+  const hasKeyZ = !!(k && k.p[b]?.z !== undefined);
+  $("kZv").textContent = phys || !B ? "" : hasKeyZ ? "(key)" : "(rest)";
+  $("kZup").disabled = $("kZdn").disabled = $("kZNum").disabled = phys || !B;
+  $("kZReset").disabled = phys || !B || !hasKeyZ;
+  if (document.activeElement !== $("kZNum") || $("kZNum").value === "") {
+    $("kZNum").value = phys || !B ? "" : z;
+  }
+  $("bRestZUp").disabled = $("bRestZDn").disabled = $("bRestZNum").disabled = !B;
+  $("bMirrorPos").disabled = !B || b === "root" || (!state.edit && phys);
+  if (document.activeElement !== $("bRestZNum") || $("bRestZNum").value === "") {
+    $("bRestZNum").value = B ? B.z : "";
+  }
   const off = phys || !B ? 0 : getValue("r");
   const where = phys
     ? "physics clip: only rest rows apply"
@@ -814,7 +849,7 @@ function stepKey(dir) {
   selectKey(i);
 }
 
-function addKeyAt(u) {
+function addKeyAt(u, { keepPlaying = false } = {}) {
   const A = state.model.anims[state.curAnim];
   const s = samplePose(state.model, state.curAnim, u * A.dur);
   const p = {};
@@ -835,7 +870,14 @@ function addKeyAt(u) {
   A.keys.sort((a, b) => a.u - b.u);
   scheduleSave();
   syncEditor(false);
-  selectKey(A.keys.indexOf(nk));
+  const idx = A.keys.indexOf(nk);
+  if (keepPlaying) {
+    kKey.selectedIndex = idx;
+    syncKeyFields();
+    needDraw();
+  } else {
+    selectKey(idx);
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -1378,6 +1420,7 @@ $("sampleSelect").onchange = async () => {
 // Keyframe, Toolbar, Export, and Keyboard Wiring
 // ---------------------------------------------------------------------------
 function zStep(d) {
+  if (state.edit) return restZStep(d);
   mark("z" + d + Math.random());
   const k = editKey();
   if (!k) return;
@@ -1388,15 +1431,101 @@ function zStep(d) {
   let nz;
   if (d > 0) {
     const above = others.filter(v => v > cz);
-    nz = above.length ? (above.length > 1 ? (above[0] + above[1]) / 2 : above[0] + 1) : cz;
+    nz = above.length ? (above.length > 1 ? (above[0] + above[1]) / 2 : above[0] + 1) : cz + 1;
   } else {
     const below = others.filter(v => v < cz).reverse();
-    nz = below.length ? (below.length > 1 ? (below[0] + below[1]) / 2 : below[0] - 1) : cz;
+    nz = below.length ? (below.length > 1 ? (below[0] + below[1]) / 2 : below[0] - 1) : cz - 1;
   }
   (k.p[b] = k.p[b] || {}).z = +nz.toFixed(3);
   loopSync(k);
   scheduleSave();
   syncEditor(true);
+}
+
+function restZStep(d) {
+  const b = selBone();
+  const B = state.model.bones[b];
+  if (!B) return;
+  mark("restZ" + b + Math.random());
+  const others = imageBones(state.model).filter(n => n !== b).map(n => state.model.bones[n].z).sort((x, y) => x - y);
+  const cz = B.z;
+  let nz;
+  if (d > 0) {
+    const above = others.filter(v => v > cz);
+    nz = above.length ? (above.length > 1 ? (above[0] + above[1]) / 2 : above[0] + 1) : cz + 1;
+  } else {
+    const below = others.filter(v => v < cz).reverse();
+    nz = below.length ? (below.length > 1 ? (below[0] + below[1]) / 2 : below[0] - 1) : cz - 1;
+  }
+  B.z = +nz.toFixed(3);
+  scheduleSave(true);
+  syncKeyFields();
+  needDraw();
+  status(`base Z of ${b} = ${B.z}`);
+}
+
+function mirrorBonePosition() {
+  const bName = selBone();
+  const b = state.model.bones[bName];
+  if (!b || bName === "root") return status("select a non-root bone to mirror");
+  const cx = state.restBounds ? (state.restBounds.x0 + state.restBounds.x1) * 0.5 : 0;
+
+  if (state.edit) {
+    mark("mirrorRest" + bName + Math.random());
+    const Wrest = worldMatrices(state.model, {});
+    const { wx, wy, wr, ws } = boneWorldTRS(Wrest[bName], b);
+    const Wtarget = mul(mul(mul(T(2 * cx - wx, wy), R(-wr)), S(ws)), T(-b.pivot[0], -b.pivot[1]));
+    const Wp = b.parent && Wrest[b.parent] ? Wrest[b.parent] : ID;
+    const loc = localChannelsFromWorld(Wp, Wtarget, b);
+    b.pos = [+(b.pos[0] + loc.x).toFixed(1), +(b.pos[1] + loc.y).toFixed(1)];
+    b.rest.r = +(b.rest.r + loc.r).toFixed(2);
+    if (b.flip) delete b.flip; else b.flip = true;
+    recomputeRest();
+    scheduleSave(true);
+    syncKeyFields();
+    status(`mirrored rest position of ${bName}`);
+    return;
+  }
+
+  mark("mirrorBone" + bName + Math.random());
+  const k = editKey();
+  if (!k) return;
+  const W = worldMatrices(state.model, keyPose(state.model, k).bones);
+  const { wx, wy, wr, ws } = boneWorldTRS(W[bName], b);
+  const Wtarget = mul(mul(mul(T(2 * cx - wx, wy), R(-wr)), S(ws)), T(-b.pivot[0], -b.pivot[1]));
+  const Wp = !isSep(state.model, k.p, bName) && b.parent && W[b.parent] ? W[b.parent] : ID;
+  const loc = localChannelsFromWorld(Wp, Wtarget, b, neighbourR(state.model, state.curAnim, k, bName));
+  setCh(k, bName, "x", loc.x);
+  setCh(k, bName, "y", loc.y);
+  setCh(k, bName, "r", loc.r);
+  scheduleSave(true);
+  syncEditor(true);
+  status(`mirrored ${bName} across center`);
+}
+
+function mirrorFullPose() {
+  mark("mirrorPose" + Math.random());
+  const k = editKey();
+  if (!k) return;
+  const pairs = state.model.meta.swapPairs || [];
+  for (const [l, r] of pairs) {
+    const a = k.p[l];
+    const b = k.p[r];
+    delete k.p[l];
+    delete k.p[r];
+    if (b) k.p[l] = b;
+    if (a) k.p[r] = a;
+  }
+  for (const bName of Object.keys(k.p)) {
+    const o = k.p[bName];
+    if (!o) continue;
+    if (o.x !== undefined) o.x = +(-o.x).toFixed(2);
+    if (o.r !== undefined) o.r = +(-o.r).toFixed(2);
+  }
+  loopSync(k);
+  scheduleSave(true);
+  syncEditor(true);
+  status("mirrored full pose horizontally");
 }
 
 function fixSpin(bones) {
@@ -1492,6 +1621,46 @@ kU.onchange = () => {
 };
 $("kZup").onclick = () => zStep(1);
 $("kZdn").onclick = () => zStep(-1);
+$("kZNum").onchange = () => {
+  const v = +$("kZNum").value;
+  if (!Number.isFinite(v)) return syncKeyFields();
+  mark("znum" + Math.random());
+  const k = editKey();
+  if (!k) return;
+  const b = selBone();
+  (k.p[b] = k.p[b] || {}).z = +v.toFixed(3);
+  loopSync(k);
+  scheduleSave();
+  syncEditor(true);
+};
+$("kZReset").onclick = () => {
+  mark("zreset" + Math.random());
+  const k = editKey();
+  if (!k) return;
+  const b = selBone();
+  if (k.p[b]) {
+    delete k.p[b].z;
+    if (!Object.keys(k.p[b]).length) delete k.p[b];
+  }
+  loopSync(k);
+  scheduleSave();
+  syncEditor(true);
+};
+$("bRestZUp").onclick = () => restZStep(1);
+$("bRestZDn").onclick = () => restZStep(-1);
+$("bRestZNum").onchange = () => {
+  const b = selBone();
+  const B = state.model.bones[b];
+  const v = +$("bRestZNum").value;
+  if (!B || !Number.isFinite(v)) return syncKeyFields();
+  mark("restZNum" + b + Math.random());
+  B.z = +v.toFixed(3);
+  scheduleSave(true);
+  syncKeyFields();
+  needDraw();
+};
+$("bMirrorPos").onclick = mirrorBonePosition;
+$("kMirrorPose").onclick = mirrorFullPose;
 function addOrSelectKeyAt(u) {
   const A = state.model.anims[state.curAnim];
   if (!A || !A.keys) return status("physics clip: no keys");
@@ -1797,6 +1966,10 @@ $("tMove").onclick = () => {
   state.tool = "move";
   needDraw();
 };
+$("tScale").onclick = () => {
+  state.tool = "scale";
+  needDraw();
+};
 $("tPan").onclick = () => {
   state.tool = "pan";
   needDraw();
@@ -1816,7 +1989,7 @@ function updateBar() {
   const A = state.model.anims[state.curAnim];
   const b = selBone();
   $("bPlay").innerHTML = state.paused || state.edit ? "&#9654; play" : "&#10074;&#10074; pause";
-  for (const [id, m] of [["tRotate", "rotate"], ["tMove", "move"], ["tPan", "pan"]]) {
+  for (const [id, m] of [["tRotate", "rotate"], ["tMove", "move"], ["tScale", "scale"], ["tPan", "pan"]]) {
     $(id).classList.toggle("on", state.tool === m);
   }
   $("bPiv").classList.toggle("on", state.showPivots);
@@ -1874,10 +2047,15 @@ addEventListener("keydown", e => {
   } else if (k === "m" || k === "M") {
     state.tool = "move";
     needDraw();
+  } else if (k === "k" || k === "K") {
+    state.tool = "scale";
+    needDraw();
   } else if (k === "v" || k === "V") {
     state.tool = "pan";
     needDraw();
-  } else if (k === "u" || k === "U") toggleDetachSelected();
+  } else if (k === "[") zStep(-1);
+  else if (k === "]") zStep(1);
+  else if (k === "u" || k === "U") toggleDetachSelected();
   else if (k === "i" || k === "I") toggleIsolate();
   else if (k === "\\") toggleSide();
   else if (k === " ") togglePlay();
@@ -1968,5 +2146,186 @@ async function boot() {
   status('ready — click "+ upload" or drop PNGs / Parts Sheet / rig.json onto canvas');
   needDraw();
 }
+
+// ---------------------------------------------------------------------------
+// Draggable UI Splitters (sidebar width & timeline height, persisted locally)
+// ---------------------------------------------------------------------------
+(function initSplitters() {
+  const UI_LS = "cutoutRigger.uiSize";
+  const applyUiSize = (sideW, tlH) => {
+    if (sideW) document.documentElement.style.setProperty("--side-w", `${sideW}px`);
+    if (tlH) document.documentElement.style.setProperty("--tl-h", `${tlH}px`);
+  };
+  let saved = {};
+  try { saved = JSON.parse(localStorage.getItem(UI_LS) || "{}"); } catch {}
+  applyUiSize(saved.sideW, saved.tlH);
+
+  const saveUi = () => {
+    try { localStorage.setItem(UI_LS, JSON.stringify(saved)); } catch {}
+  };
+
+  const sideSp = $("sideSplitter");
+  if (sideSp) {
+    sideSp.addEventListener("pointerdown", e => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      sideSp.setPointerCapture(e.pointerId);
+      sideSp.classList.add("dragging");
+      document.body.classList.add("resizing-v");
+      const startX = e.clientX;
+      const startW = $("side").getBoundingClientRect().width;
+      const onMove = ev => {
+        const w = Math.round(Math.min(580, Math.max(220, startW + (ev.clientX - startX))));
+        saved.sideW = w;
+        applyUiSize(w, null);
+      };
+      const onUp = () => {
+        sideSp.classList.remove("dragging");
+        document.body.classList.remove("resizing-v");
+        sideSp.removeEventListener("pointermove", onMove);
+        sideSp.removeEventListener("pointerup", onUp);
+        sideSp.removeEventListener("pointercancel", onUp);
+        saveUi();
+      };
+      sideSp.addEventListener("pointermove", onMove);
+      sideSp.addEventListener("pointerup", onUp);
+      sideSp.addEventListener("pointercancel", onUp);
+    });
+  }
+
+  const tlSp = $("tlSplitter");
+  if (tlSp) {
+    tlSp.addEventListener("pointerdown", e => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      tlSp.setPointerCapture(e.pointerId);
+      tlSp.classList.add("dragging");
+      document.body.classList.add("resizing-h");
+      const startY = e.clientY;
+      const startH = $("tlWrap").getBoundingClientRect().height;
+      const onMove = ev => {
+        const h = Math.round(Math.min(220, Math.max(44, startH - (ev.clientY - startY))));
+        saved.tlH = h;
+        applyUiSize(null, h);
+      };
+      const onUp = () => {
+        tlSp.classList.remove("dragging");
+        document.body.classList.remove("resizing-h");
+        tlSp.removeEventListener("pointermove", onMove);
+        tlSp.removeEventListener("pointerup", onUp);
+        tlSp.removeEventListener("pointercancel", onUp);
+        saveUi();
+      };
+      tlSp.addEventListener("pointermove", onMove);
+      tlSp.addEventListener("pointerup", onUp);
+      tlSp.addEventListener("pointercancel", onUp);
+    });
+  }
+})();
+
+// ---------------------------------------------------------------------------
+// Local-only AI Assist (Ollama / LM Studio / BYOK — sessionStorage key only)
+// ---------------------------------------------------------------------------
+(function initAiAssist() {
+  const AI_CFG_LS = "cutoutRigger.aiCfg";
+  const AI_KEY_SS = "cutoutRigger.aiKey";
+  const presetEl = $("aiPreset");
+  const urlEl = $("aiBaseUrl");
+  const modelEl = $("aiModel");
+  const keyEl = $("aiKey");
+  const taskEl = $("aiTask");
+  const promptEl = $("aiPrompt");
+  const runBtn = $("bAiRun");
+  const stEl = $("aiStatus");
+
+  try {
+    const cfg = JSON.parse(localStorage.getItem(AI_CFG_LS) || "{}");
+    if (cfg.preset && AI_PRESETS[cfg.preset]) presetEl.value = cfg.preset;
+    if (cfg.baseUrl) urlEl.value = cfg.baseUrl;
+    if (cfg.model) modelEl.value = cfg.model;
+    keyEl.value = sessionStorage.getItem(AI_KEY_SS) || "";
+  } catch {}
+
+  const saveCfg = () => {
+    try {
+      localStorage.setItem(AI_CFG_LS, JSON.stringify({
+        preset: presetEl.value,
+        baseUrl: urlEl.value.trim(),
+        model: modelEl.value.trim(),
+      }));
+      if (keyEl.value) sessionStorage.setItem(AI_KEY_SS, keyEl.value);
+      else sessionStorage.removeItem(AI_KEY_SS);
+    } catch {}
+  };
+
+  presetEl.onchange = () => {
+    const p = AI_PRESETS[presetEl.value];
+    if (p) {
+      urlEl.value = p.baseUrl;
+      modelEl.value = p.model;
+      saveCfg();
+    }
+  };
+  urlEl.onchange = modelEl.onchange = keyEl.onchange = saveCfg;
+
+  runBtn.onclick = async () => {
+    saveCfg();
+    runBtn.disabled = true;
+    stEl.textContent = "contacting local AI...";
+    try {
+      const res = await runLocalAiAssist({
+        baseUrl: urlEl.value,
+        modelName: modelEl.value,
+        apiKey: keyEl.value,
+        task: taskEl.value,
+        prompt: promptEl.value.trim(),
+        model: state.model,
+        imgSizes: state.imgSizes,
+        curAnim: state.curAnim,
+      });
+      mark("ai_" + taskEl.value + "_" + Math.random());
+      if (res.kind === "hierarchy") {
+        const Wrest = worldMatrices(state.model, {});
+        for (const u of res.updates) {
+          const b = state.model.bones[u.bone];
+          if (!b) continue;
+          if (u.parent && u.parent !== b.parent && state.model.bones[u.parent]) {
+            const loc = localChannelsFromWorld(Wrest[u.parent] || ID, Wrest[u.bone], b);
+            b.parent = u.parent;
+            b.pos = [+(b.pos[0] + loc.x).toFixed(1), +(b.pos[1] + loc.y).toFixed(1)];
+            b.rest.r = +(b.rest.r + loc.r).toFixed(2);
+            b.rest.s = +(b.rest.s * loc.s).toFixed(3);
+          }
+          if (u.z !== undefined) b.z = u.z;
+          if (u.flip !== undefined) {
+            if (u.flip) b.flip = true; else delete b.flip;
+          }
+        }
+        state.model.groups = inferGroups(state.model.bones);
+        recomputeRest();
+        rebuildModelUI(true);
+        scheduleSave(true);
+        stEl.textContent = `applied ${res.updates.length} bone update(s) (ctrl+Z to undo)`;
+      } else {
+        let clipName = res.name;
+        if (!res.replace && state.model.anims[clipName]) {
+          let c = 2;
+          while (state.model.anims[`${clipName}_${c}`]) c++;
+          clipName = `${clipName}_${c}`;
+        }
+        state.model.anims[clipName] = res.clip;
+        scheduleSave(true);
+        rebuildModelUI(true);
+        play(clipName);
+        stEl.textContent = `applied clip "${clipName}" (${res.clip.keys.length} keys · ctrl+Z to undo)`;
+      }
+      status(stEl.textContent);
+    } catch (err) {
+      stEl.textContent = "AI error: " + err.message;
+    } finally {
+      runBtn.disabled = false;
+    }
+  };
+})();
 
 boot();

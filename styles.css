@@ -10,15 +10,43 @@ html, body {
 body { display: flex; }
 
 #side {
-  width: 356px;
+  width: var(--side-w, 356px);
+  min-width: 220px;
+  max-width: 580px;
   flex: none;
   padding: 8px;
   background: #201b26;
   height: 100%;
   overflow: auto;
-  border-right: 1px solid #3a3144;
 }
-body.collapsed #side { display: none; }
+body.collapsed #side,
+body.collapsed #sideSplitter { display: none; }
+
+.splitter-v {
+  width: 5px;
+  flex: none;
+  cursor: col-resize;
+  background: #2c2436;
+  border-left: 1px solid #3a3144;
+  border-right: 1px solid #141019;
+  transition: background .12s;
+  touch-action: none;
+}
+.splitter-v:hover, .splitter-v.dragging { background: #5ca2c7; }
+
+.splitter-h {
+  height: 5px;
+  flex: none;
+  cursor: row-resize;
+  background: #2c2436;
+  border-top: 1px solid #3a3144;
+  border-bottom: 1px solid #141019;
+  transition: background .12s;
+  touch-action: none;
+}
+.splitter-h:hover, .splitter-h.dragging { background: #5ca2c7; }
+body.resizing-v, body.resizing-v * { cursor: col-resize !important; user-select: none !important; }
+body.resizing-h, body.resizing-h * { cursor: row-resize !important; user-select: none !important; }
 
 .brand-row { display: flex; align-items: center; gap: 6px; margin-bottom: 4px; }
 .badge {
@@ -98,13 +126,14 @@ input[type=range] { width: 155px; vertical-align: middle; }
 
 #cvWrap {
   flex: 1;
-  min-height: 0;
+  min-height: 80px;
+  min-width: 0;
   position: relative;
   overflow: hidden;
   background: #16131a;
   touch-action: none;
 }
-#cv { width: 100%; height: 100%; }
+#cv { position: absolute; inset: 0; width: 100%; height: 100%; }
 #dropOverlay {
   position: absolute;
   inset: 10px;
@@ -121,12 +150,15 @@ input[type=range] { width: 155px; vertical-align: middle; }
 
 #tlWrap {
   flex: none;
-  height: 54px;
+  height: var(--tl-h, 58px);
+  min-height: 44px;
+  max-height: 220px;
+  position: relative;
+  overflow: hidden;
   background: #110e14;
-  border-top: 1px solid #3a3144;
   touch-action: none;
 }
-#tl { width: 100%; height: 100%; cursor: pointer; }
+#tl { position: absolute; inset: 0; width: 100%; height: 100%; cursor: pointer; }
 
 .row { display: flex; flex-wrap: wrap; align-items: center; gap: 3px; margin: 3px 0; }
 .row .cl { width: 64px; flex: none; }

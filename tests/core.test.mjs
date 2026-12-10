@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 
-import { ID, invLin, nearEquiv, localChannelsFromWorld, EASE } from "../src/core/math.js";
+import { ID, T, R, S, mul, invLin, nearEquiv, boneWorldTRS, localChannelsFromWorld, EASE } from "../src/core/math.js";
 import { normalizeProject, createModelFromParts, createStarterProject } from "../src/core/schema.js";
 import {
   worldMatrices,
@@ -19,6 +19,7 @@ import {
 } from "../src/core/pose.js";
 import { findAlphaIslands } from "../src/io/slicer.js";
 import { buildRigPack, importFromFiles } from "../src/io/storage.js";
+import { extractJsonFromReply, validateClipPatch, validateHierarchyPatch } from "../src/io/ai-assist.js";
 
 test("math edge cases: singular invLin, nearEquiv, zero-scale localChannelsFromWorld, EASE endpoints", () => {
   const sing = invLin([0, 0, 0, 0, 5, 6], 10, 20);
@@ -253,4 +254,42 @@ test("bundled masmorra-ia samples normalize and have all PNG assets present", ()
       }
     }
   }
+});
+
+test("horizontal bone mirror round-trip preserves exact world matrix", () => {
+  const m = createStarterProject();
+  const b = m.bones.forearmR;
+  const W0 = worldMatrices(m, {});
+  const cx = 60;
+  const mirrorOnce = (W, bone) => {
+    const { wx, wy, wr, ws } = boneWorldTRS(W, bone);
+    return mul(mul(mul(T(2 * cx - wx, wy), R(-wr)), S(ws)), T(-bone.pivot[0], -bone.pivot[1]));
+  };
+  const Wmir = mirrorOnce(W0.forearmR, b);
+  const Wback = mirrorOnce(Wmir, b);
+  for (let i = 0; i < 6; i++) {
+    assert.ok(Math.abs(W0.forearmR[i] - Wback[i]) < 1e-4);
+  }
+});
+
+test("local AI assist JSON extraction & strict clip/hierarchy patch validation", () => {
+  const m = createStarterProject();
+  const parsed = extractJsonFromReply('Here you go:\n```json\n{"name":"jump","dur":0.8,"loop":true,"keys":[{"u":0,"p":{"torso":{"r":12},"ghostBone":{"r":99}}},{"u":0.5,"ease":"outCubic","p":{"head":{"r":-15,"z":9,"s":1.2}}},{"u":1,"p":{}}]}\n```');
+  const validated = validateClipPatch(parsed, m);
+  assert.equal(validated.name, "jump");
+  assert.equal(validated.clip.keys[0].p.ghostBone, undefined);
+  assert.equal(validated.clip.keys[1].p.head.z, 9);
+  assert.deepEqual(validated.clip.keys[2].p, validated.clip.keys[0].p); // loop sync enforced
+
+  // Hierarchy patch must reject parent cycles (e.g., torso -> blade)
+  const hPatch = validateHierarchyPatch(
+    { bones: { torso: { parent: "blade", z: 12 }, head: { parent: "torso", z: 20, flip: true } } },
+    m
+  );
+  const torsoUpd = hPatch.find(u => u.bone === "torso");
+  assert.equal(torsoUpd.parent, undefined); // cycle rejected
+  assert.equal(torsoUpd.z, 12);
+  const headUpd = hPatch.find(u => u.bone === "head");
+  assert.equal(headUpd.z, 20);
+  assert.equal(headUpd.flip, true);
 });

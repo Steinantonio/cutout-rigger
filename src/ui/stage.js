@@ -110,6 +110,7 @@ export function createStage({ cv, cvWrap, getState, callbacks = {} }) {
   let lastV = ID;
   let hoverBone = null;
   let hoverPivot = false;
+  let hoverHandle = -1;
   let drag = null;
 
   // Reusable offscreen tint canvas (grows lazily, never shrinks/reallocates per bone)
@@ -431,15 +432,15 @@ export function createStage({ cv, cvWrap, getState, callbacks = {} }) {
       const u = A.loop ? ((rawU % 1) + 1) % 1 : clamp(rawU, 0, 1);
       let prevIdx = -1;
       let nextIdx = -1;
+      const skIdx = Number.isInteger(st.selKey) ? st.selKey : K.indexOf(st.selKey);
       if (
         st.paused &&
-        Number.isInteger(st.selKey) &&
-        st.selKey >= 0 &&
-        st.selKey < K.length &&
-        Math.abs(u - K[st.selKey].u) < 0.01
+        skIdx >= 0 &&
+        skIdx < K.length &&
+        Math.abs(u - K[skIdx].u) < 0.01
       ) {
-        prevIdx = st.selKey > 0 ? st.selKey - 1 : A.loop ? K.length - 2 : -1;
-        nextIdx = st.selKey < K.length - 1 ? st.selKey + 1 : A.loop ? 1 : -1;
+        prevIdx = skIdx > 0 ? skIdx - 1 : A.loop ? K.length - 2 : -1;
+        nextIdx = skIdx < K.length - 1 ? skIdx + 1 : A.loop ? 1 : -1;
       } else {
         let i = 0;
         while (i < K.length - 2 && u > K[i + 1].u) i++;
@@ -543,19 +544,27 @@ export function createStage({ cv, cvWrap, getState, callbacks = {} }) {
       );
     }
 
-    // Selected bone outline (orange for detached, yellow for selected)
+    // Selected bone outline (orange for detached, yellow for selected) + 4 draggable scale corner handles
     const selBone = st.selBone;
     const selDetached = selBone && !pose.world && isSep(model, pose.bones, selBone);
     if (selBone && W[selBone] && !pose.hide?.[selBone] && !isViewHidden(st.hiddenView, selBone)) {
-      strokeBoneBox(
-        V,
-        W,
-        model,
-        st.imgSizes,
-        selBone,
-        selDetached ? "#ff9436" : "#ffd84d",
-        2
-      );
+      const boxCol = selDetached ? "#ff9436" : "#ffd84d";
+      strokeBoneBox(V, W, model, st.imgSizes, selBone, boxCol, 2);
+      const corners = getBoneCorners(V, W, model, st.imgSizes, selBone);
+      if (corners && !pose.world) {
+        ctx.save();
+        for (let ci = 0; ci < corners.length; ci++) {
+          const [cx, cy] = corners[ci];
+          const hot = ci === hoverHandle || st.tool === "scale";
+          const r = hot ? 5 : 4;
+          ctx.fillStyle = hot ? "#5ce1e6" : "#1a1622";
+          ctx.strokeStyle = hot ? "#ffffff" : boxCol;
+          ctx.lineWidth = 1.5;
+          ctx.fillRect(cx - r, cy - r, r * 2, r * 2);
+          ctx.strokeRect(cx - r, cy - r, r * 2, r * 2);
+        }
+        ctx.restore();
+      }
     }
 
     // Optional pivot & skeleton overlay
@@ -707,18 +716,54 @@ export function createStage({ cv, cvWrap, getState, callbacks = {} }) {
     return null;
   }
 
+  function getBoneCorners(V, W, model, imgSizes, boneName) {
+    const b = boneName && model?.bones?.[boneName];
+    if (!b || !b.img || !W?.[boneName]) return null;
+    const sz = imgSizes?.[b.img];
+    const w = sz?.[0];
+    const h = sz?.[1];
+    if (!w || !h) return null;
+    const M = mul(mul(V, W[boneName]), flipM(model, imgSizes || {}, boneName));
+    return [
+      apply(M, 0, 0),
+      apply(M, w, 0),
+      apply(M, w, h),
+      apply(M, 0, h),
+    ];
+  }
+
+  function hitScaleHandle(mx, my, st) {
+    if (!st?.model || !st.selBone || !lastW || lastPose?.world) return -1;
+    if (lastPose?.hide?.[st.selBone] || isViewHidden(st.hiddenView, st.selBone)) return -1;
+    const corners = getBoneCorners(lastV, lastW, st.model, st.imgSizes, st.selBone);
+    if (!corners) return -1;
+    for (let i = 0; i < corners.length; i++) {
+      if (Math.hypot(mx - corners[i][0], my - corners[i][1]) <= 9) return i;
+    }
+    return -1;
+  }
+
   function canvasXY(e) {
     const r = cv.getBoundingClientRect();
-    return [e.clientX - r.left, e.clientY - r.top];
+    const sx = r.width > 0 ? CW / r.width : 1;
+    const sy = r.height > 0 ? CH_PX / r.height : 1;
+    return [(e.clientX - r.left) * sx, (e.clientY - r.top) * sy];
   }
 
   function updateCursor(st) {
     if (drag) {
-      cv.style.cursor = drag.kind === "pan" ? "grabbing" : "move";
+      cv.style.cursor =
+        drag.kind === "pan"
+          ? "grabbing"
+          : drag.kind === "poseScale" || drag.kind === "editScale"
+            ? "nwse-resize"
+            : "move";
       return;
     }
     if (st?.tool === "pan") {
       cv.style.cursor = "grab";
+    } else if (hoverHandle >= 0 || (hoverBone && st?.tool === "scale")) {
+      cv.style.cursor = "nwse-resize";
     } else if (hoverPivot && st?.edit) {
       cv.style.cursor = "crosshair";
     } else if (hoverBone) {
@@ -754,6 +799,32 @@ export function createStage({ cv, cvWrap, getState, callbacks = {} }) {
       return;
     }
 
+    // Corner scale handle on currently selected bone (works in any tool!)
+    const handleIdx = isLeft ? hitScaleHandle(mx, my, st) : -1;
+    if (handleIdx >= 0 && st.selBone && st.model.bones[st.selBone]) {
+      try { cv.setPointerCapture(e.pointerId); } catch {}
+      const boneName = st.selBone;
+      const b = st.model.bones[boneName];
+      const Wb = lastW?.[boneName] || ID;
+      const [pivSx, pivSy] = apply(mul(lastV, Wb), b.pivot[0], b.pivot[1]);
+      const dist0 = Math.max(8, Math.hypot(mx - pivSx, my - pivSy));
+      drag = {
+        kind: st.edit ? "editScale" : "poseScale",
+        pointerId: e.pointerId,
+        bone: boneName,
+        sx: mx,
+        sy: my,
+        V: [...lastV],
+        pivSx,
+        pivSy,
+        dist0,
+        restS0: b.rest.s || 1,
+        started: false,
+      };
+      updateCursor(st);
+      return;
+    }
+
     const hit = pick(mx, my);
     if (!hit) {
       // Right-drag on empty space -> pan
@@ -781,29 +852,52 @@ export function createStage({ cv, cvWrap, getState, callbacks = {} }) {
       const rawW = lastRawW || worldMatrices(st.model, {});
       const P0 = !b.sep && b.parent && rawW[b.parent] ? rawW[b.parent] : ID;
       const Wb0 = rawW[boneName] || ID;
-      const isMovePart = isRight || e.shiftKey || st.tool === "move" || !hit.hitPivot;
-      drag = {
-        kind: isMovePart ? "editPos" : "editPivot",
-        pointerId: e.pointerId,
-        bone: boneName,
-        sx: mx,
-        sy: my,
-        V: [...lastV],
-        P0,
-        Wb0,
-        pos0: [b.pos[0], b.pos[1]],
-        piv0: [b.pivot[0], b.pivot[1]],
-        started: false,
-      };
+      if (isLeft && st.tool === "scale") {
+        const [pivSx, pivSy] = apply(mul(lastV, lastW?.[boneName] || Wb0), b.pivot[0], b.pivot[1]);
+        drag = {
+          kind: "editScale",
+          pointerId: e.pointerId,
+          bone: boneName,
+          sx: mx,
+          sy: my,
+          V: [...lastV],
+          pivSx,
+          pivSy,
+          dist0: Math.max(8, Math.hypot(mx - pivSx, my - pivSy)),
+          restS0: b.rest.s || 1,
+          started: false,
+        };
+      } else {
+        const isMovePart = isRight || e.shiftKey || st.tool === "move" || !hit.hitPivot;
+        drag = {
+          kind: isMovePart ? "editPos" : "editPivot",
+          pointerId: e.pointerId,
+          bone: boneName,
+          sx: mx,
+          sy: my,
+          V: [...lastV],
+          P0,
+          Wb0,
+          pos0: [b.pos[0], b.pos[1]],
+          piv0: [b.pivot[0], b.pivot[1]],
+          started: false,
+        };
+      }
     } else {
       const isMove = isRight || e.shiftKey || st.tool === "move";
+      const isScale = !isMove && st.tool === "scale";
+      const b = st.model.bones[boneName];
+      const [pivSx, pivSy] = apply(mul(lastV, lastW?.[boneName] || ID), b.pivot[0], b.pivot[1]);
       drag = {
-        kind: isMove ? "poseMove" : "poseRotate",
+        kind: isMove ? "poseMove" : isScale ? "poseScale" : "poseRotate",
         pointerId: e.pointerId,
         bone: boneName,
         sx: mx,
         sy: my,
         V: [...lastV],
+        pivSx,
+        pivSy,
+        dist0: Math.max(8, Math.hypot(mx - pivSx, my - pivSy)),
         started: false,
       };
     }
@@ -827,6 +921,7 @@ export function createStage({ cv, cvWrap, getState, callbacks = {} }) {
     d.x0 = chan(k.p, d.bone, "x");
     d.y0 = chan(k.p, d.bone, "y");
     d.r0 = chan(k.p, d.bone, "r");
+    d.s0 = chan(k.p, d.bone, "s");
     d.refR = neighbourR(model, st.curAnim, k, d.bone);
 
     const [sox, soy] = spreadOffsetForBone(model, d.bone, st.restW, st.restBounds, st.spread);
@@ -835,6 +930,7 @@ export function createStage({ cv, cvWrap, getState, callbacks = {} }) {
     const [pivSx, pivSy] = apply(mul(d.V, dispM), b.pivot[0], b.pivot[1]);
     d.pivSx = pivSx;
     d.pivSy = pivSy;
+    d.dist0 = Math.max(8, Math.hypot(d.sx - pivSx, d.sy - pivSy));
     d.lastAng = (Math.atan2(d.sy - pivSy, d.sx - pivSx) * 180) / Math.PI;
     d.cumDelta = 0;
 
@@ -880,12 +976,14 @@ export function createStage({ cv, cvWrap, getState, callbacks = {} }) {
     const [mx, my] = canvasXY(e);
 
     if (!drag) {
-      const hit = pick(mx, my);
-      const nextBone = hit ? hit.bone : null;
+      const nextHandle = hitScaleHandle(mx, my, st);
+      const hit = nextHandle >= 0 ? null : pick(mx, my);
+      const nextBone = nextHandle >= 0 ? st.selBone : hit ? hit.bone : null;
       const nextPivot = hit ? hit.hitPivot : false;
-      if (nextBone !== hoverBone || nextPivot !== hoverPivot) {
+      if (nextBone !== hoverBone || nextPivot !== hoverPivot || nextHandle !== hoverHandle) {
         hoverBone = nextBone;
         hoverPivot = nextPivot;
+        hoverHandle = nextHandle;
         updateCursor(st);
         requestDraw();
       }
@@ -929,7 +1027,23 @@ export function createStage({ cv, cvWrap, getState, callbacks = {} }) {
       return;
     }
 
-    if (drag.kind === "poseMove" || drag.kind === "poseRotate") {
+    if (drag.kind === "editScale") {
+      if (!drag.started) {
+        drag.started = true;
+        callbacks.onStartEditDrag?.(drag.bone);
+      }
+      const b = st.model.bones[drag.bone];
+      const distNow = Math.max(4, Math.hypot(mx - drag.pivSx, my - drag.pivSy));
+      let nextS = clamp(drag.restS0 * (distNow / drag.dist0), 0.1, 8);
+      if (e.ctrlKey) nextS = Math.round(nextS * 20) / 20;
+      b.rest.s = +nextS.toFixed(3);
+      callbacks.onStatus?.(`rest scale ${drag.bone}: ${b.rest.s}×`);
+      callbacks.onEditRigChange?.();
+      requestDraw();
+      return;
+    }
+
+    if (drag.kind === "poseMove" || drag.kind === "poseRotate" || drag.kind === "poseScale") {
       if (!drag.started) {
         if (!initPoseDrag(drag)) {
           try { cv.releasePointerCapture(drag.pointerId); } catch {}
@@ -951,6 +1065,13 @@ export function createStage({ cv, cvWrap, getState, callbacks = {} }) {
         callbacks.onStatus?.(
           `${drag.bone}: x ${k.p[drag.bone].x}, y ${k.p[drag.bone].y}`
         );
+      } else if (drag.kind === "poseScale") {
+        const distNow = Math.max(4, Math.hypot(mx - drag.pivSx, my - drag.pivSy));
+        let nextS = clamp(drag.s0 * (distNow / drag.dist0), 0.1, 6);
+        if (e.ctrlKey) nextS = Math.round(nextS * 20) / 20;
+        if (Math.abs(nextS - 1) < 1e-4) delete k.p[drag.bone].s;
+        else k.p[drag.bone].s = +nextS.toFixed(3);
+        callbacks.onStatus?.(`${drag.bone}: scale ${nextS.toFixed(2)}×`);
       } else {
         const curAng = (Math.atan2(my - drag.pivSy, mx - drag.pivSx) * 180) / Math.PI;
         const step = nearEquiv(curAng - drag.lastAng, 0);
@@ -976,17 +1097,18 @@ export function createStage({ cv, cvWrap, getState, callbacks = {} }) {
     drag = null;
     updateCursor(getState());
 
-    if (finished.kind === "poseMove" || finished.kind === "poseRotate") {
+    if (finished.kind === "poseMove" || finished.kind === "poseRotate" || finished.kind === "poseScale") {
       callbacks.onDragEnd?.(true, finished.started);
-    } else if (finished.kind === "editPos" || finished.kind === "editPivot") {
+    } else if (finished.kind === "editPos" || finished.kind === "editPivot" || finished.kind === "editScale") {
       callbacks.onDragEnd?.(false, finished.started);
     }
   }
 
   function onPointerLeave() {
-    if (!drag && (hoverBone || hoverPivot)) {
+    if (!drag && (hoverBone || hoverPivot || hoverHandle >= 0)) {
       hoverBone = null;
       hoverPivot = false;
+      hoverHandle = -1;
       requestDraw();
     }
   }
@@ -1004,12 +1126,19 @@ export function createStage({ cv, cvWrap, getState, callbacks = {} }) {
 
   function resize() {
     const r = cvWrap.getBoundingClientRect();
-    CW = Math.max(160, Math.round(r.width));
-    CH_PX = Math.max(160, Math.round(r.height));
-    DPR = Math.min(window.devicePixelRatio || 1, 2);
-    cv.width = Math.round(CW * DPR);
-    cv.height = Math.round(CH_PX * DPR);
-    draw();
+    if (r.width < 1 || r.height < 1) return;
+    const nextW = Math.max(120, Math.round(r.width));
+    const nextH = Math.max(80, Math.round(r.height));
+    const nextDpr = Math.min(window.devicePixelRatio || 1, 2);
+    const bw = Math.round(nextW * nextDpr);
+    const bh = Math.round(nextH * nextDpr);
+    if (nextW === CW && nextH === CH_PX && nextDpr === DPR && cv.width === bw && cv.height === bh) return;
+    CW = nextW;
+    CH_PX = nextH;
+    DPR = nextDpr;
+    cv.width = bw;
+    cv.height = bh;
+    requestDraw();
   }
 
   function renderExport(animName, time, onlyBone = null, useRestPose = false) {
@@ -1052,9 +1181,10 @@ export function createStage({ cv, cvWrap, getState, callbacks = {} }) {
   cv.addEventListener("pointerleave", onPointerLeave);
   cv.addEventListener("wheel", onWheel, { passive: false });
   cv.addEventListener("contextmenu", onContextMenu);
+  window.addEventListener("resize", resize);
 
   if (typeof ResizeObserver !== "undefined" && cvWrap) {
-    new ResizeObserver(resize).observe(cvWrap);
+    new ResizeObserver(() => resize()).observe(cvWrap);
   }
 
   return {
