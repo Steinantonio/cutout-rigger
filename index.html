@@ -1,0 +1,193 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Cutout Rigger — 2D Rig &amp; Animation Studio</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body autocomplete="off">
+<form id="side" autocomplete="off" onsubmit="return false">
+  <div class="brand-row">
+    <b>Cutout Rigger</b>
+    <span class="badge">dev</span>
+    <small title="1-9 anims · space play · S slow · R/M/V tools · U detach · I isolate · E edit · P pivots · , . keys · A/D rotate · ctrl+Z/Y undo · ctrl+S save">(keys)</small>
+  </div>
+
+  <fieldset><legend>model &amp; upload</legend>
+    <div class="row">
+      <select id="modelSelect" title="saved models in browser library" style="flex:1;min-width:110px"></select>
+      <button id="bUploadOpen" class="accent" title="upload PNG parts, parts sheet, rig.json or .rigpack.json">+ upload</button>
+      <button id="bOpenFolder" title="open a local character folder (Chrome/Edge)">folder</button>
+    </div>
+    <div class="row">
+      <button id="bSaveLocal" title="save to browser library / opened folder (ctrl+S)">save</button>
+      <button id="bRenameModel" title="rename current model">rename</button>
+      <button id="bDupModel" title="duplicate current model">dup</button>
+      <button id="bDelModel" title="delete model from library">del</button>
+      <button id="bNewStarter" title="load built-in starter dummy">demo</button>
+    </div>
+    <div id="modelMeta" class="info"></div>
+  </fieldset>
+
+  <fieldset><legend>animations</legend>
+    <div id="anims" class="chips"></div>
+    <div class="row">
+      <button id="bAnimAdd">+ clip</button>
+      <button id="bAnimDup">dup</button>
+      <button id="bAnimEdit">edit</button>
+      <button id="bAnimDel">del</button>
+      <label class="inline">spd <input id="speed" type="range" min="0.1" max="2" step="0.05" value="1" style="width:66px"> <span id="speedv">1.00</span></label>
+    </div>
+    <label title="drag a pivot dot = move the pivot; right-drag = move the part"><input id="edit" type="checkbox"> edit rig / pivots (E)</label>
+  </fieldset>
+
+  <fieldset><legend>separate limbs</legend>
+    <div class="row">
+      <button id="bDetach" title="detach/re-attach selected bone to world space without jumping (U)">detach bone</button>
+      <button id="bSnapJoint" title="re-attach selected bone back onto its parent joint">snap joint</button>
+      <button id="bIsolateSide" title="move/rotate bone without dragging children (I)">isolate</button>
+    </div>
+    <label>spread view <input id="spread" type="range" min="0" max="1" step="0.02" value="0"> <span id="spreadv">0%</span> <button id="bSpread0" title="reset spread">0</button></label>
+    <div class="chips" id="limbChips" title="click to hide/show group (Shift+click = solo)"></div>
+    <div class="row">
+      <button id="bShowAll">show all</button>
+      <button id="bSoloBone">solo bone</button>
+      <label class="inline" style="margin-left:4px"><input id="kHide" type="checkbox"> hide in key</label>
+    </div>
+  </fieldset>
+
+  <fieldset><legend>keyframe controls</legend>
+    <label>t <input id="kScrub" type="range" min="0" max="1" step="0.001" value="0"> <span id="kT">0.00s</span></label>
+    <label>keyframe <select id="kKey" size="4" style="width:100%"></select></label>
+    <div class="row">
+      <button id="kAdd">add key</button>
+      <button id="kDel">delete</button>
+      <button id="kDup">copy prev</button>
+      <label class="inline"><input id="kOnion" type="checkbox"> onion</label>
+    </div>
+    <label>u <input id="kU" type="number" step="0.01" min="0" max="1"> ease <select id="kEase"></select></label>
+    <details><summary>more key tools</summary>
+      <div class="row">
+        <button id="kCopy">copy pose</button>
+        <button id="kPaste">paste pose</button>
+        <button id="kSwap">swap L/R</button>
+      </div>
+      <label><input id="kTint" type="checkbox"> red hurt tint on this key</label>
+      <label title="an edit between keys adds a key at t"><input id="kAuto" type="checkbox" checked> auto-key</label>
+      <label title="loops: first key = last key"><input id="kLoopSync" type="checkbox" checked> loop sync</label>
+    </details>
+  </fieldset>
+
+  <fieldset><legend>bone <select id="kBone"></select></legend>
+    <div id="kInfo" class="info"></div>
+    <div id="chRows"></div>
+    <label>draw order: <button id="kZup">z up</button><button id="kZdn">z down</button> <span id="kZv"></span></label>
+    <div class="row">
+      <button id="kBoneReset">reset key</button>
+      <button id="kBoneCopy">copy</button>
+      <button id="kBonePaste">paste</button>
+    </div>
+    <details id="rigAuthorDetails"><summary>rig hierarchy &amp; part authoring</summary>
+      <div class="row">
+        <span class="cl">parent</span>
+        <select id="bParentSel" style="flex:1"></select>
+        <label class="inline"><input id="bFlip" type="checkbox"> flip</label>
+      </div>
+      <div class="row">
+        <button id="bAddBoneImg">+ add part PNG</button>
+        <button id="bReplaceImg">swap PNG</button>
+        <button id="bRenameBone">rename</button>
+        <button id="bDelBone">delete</button>
+      </div>
+      <input id="partFileInput" type="file" accept="image/*" multiple hidden>
+      <input id="replaceFileInput" type="file" accept="image/*" hidden>
+    </details>
+  </fieldset>
+
+  <details id="exportDetails"><summary>export / import JSON</summary>
+    <div class="row">
+      <button id="exportJson">rig.json</button>
+      <button id="exportPack" class="accent" title="portable single-file bundle with embedded PNGs">.rigpack.json</button>
+      <button id="exportPoses">poses PNG</button>
+      <button id="exportLimbs">limbs PNG</button>
+    </div>
+    <div id="exports"></div>
+    <textarea id="json" spellcheck="false" title="edit and click outside to import"></textarea>
+  </details>
+  <small id="status"></small>
+</form>
+
+<div id="stage">
+  <div id="bar">
+    <button id="bSide" title="toggle sidebar (\)">&#9776;</button>
+    <button id="bUndo" class="big" title="undo (ctrl+Z)">&#8630; undo</button>
+    <button id="bRedo" title="redo (ctrl+Y)">&#8631;</button>
+    <span class="sep"></span>
+    <button id="bPrev" title="previous key (,)">&#9664;</button>
+    <button id="bPlay" title="play / pause (space)">&#9654; play</button>
+    <button id="bNext" title="next key (.)">&#9654;</button>
+    <button id="bSlow" title="slow motion 0.25x (S)">slow</button>
+    <button id="bAdd" title="add key at playhead">+ key</button>
+    <span class="sep"></span>
+    <button id="tRotate" class="on" title="rotate part around joint (R)">&#10227; rot</button>
+    <button id="tMove" title="move part / shift+drag / right-drag (M)">&#10021; move</button>
+    <button id="tPan" title="pan view / middle-drag (V)">&#9995; pan</button>
+    <span class="sep"></span>
+    <button id="bDetachBar" title="detach/re-attach selected limb (U)">detach</button>
+    <button id="bIsolateBar" title="move/rotate bone without dragging children (I)">isolate</button>
+    <span class="sep"></span>
+    <button id="bZOut" title="zoom out (-)">&minus;</button><span id="zoomv2">100%</span><button id="bZIn" title="zoom in (+)">+</button>
+    <button id="bFit" title="reset view (0)">fit</button><button id="bFocus" title="focus selected bone (F)">focus</button>
+    <span class="sep"></span>
+    <button id="bFixSpin" title="shortest path for selected bone">fix spin</button>
+    <button id="bFixAll" title="shortest path for all bones">fix all</button>
+    <button id="bPiv" title="pivot overlay (P)">pivots</button>
+    <span id="spinWarn"></span>
+  </div>
+  <div id="cvWrap">
+    <canvas id="cv" width="1100" height="800"></canvas>
+    <div id="dropOverlay" hidden>Drop PNG parts, Parts Sheet, rig.json or .rigpack.json to load model</div>
+  </div>
+  <div id="tlWrap"><canvas id="tl" width="1100" height="54"></canvas></div>
+</div>
+
+<!-- Upload Model Modal -->
+<div id="uploadModal" class="modal" hidden>
+  <div class="modal-card">
+    <div class="modal-head">
+      <b>Upload Model</b>
+      <button id="bUploadClose" type="button">&times;</button>
+    </div>
+    <p class="info">Upload separate PNG/WebP limb parts, a single transparent Parts Sheet (auto-sliced by alpha islands), a <code>crops.json</code> + sheet, or a <code>rig.json</code> / <code>.rigpack.json</code> model.</p>
+    <label>model name <input id="upName" type="text" placeholder="e.g. goblin-archer"></label>
+    <div id="upDrop" class="dropzone">
+      <strong>Drop files here</strong> or click to browse
+      <div class="row" style="justify-content:center;margin-top:8px">
+        <button id="upPickFiles" type="button">Select Files (PNG / JSON)</button>
+        <button id="upPickFolder" type="button">Select Folder</button>
+      </div>
+      <input id="upFilesInput" type="file" accept="image/*,.json" multiple hidden>
+      <input id="upFolderInput" type="file" webkitdirectory multiple hidden>
+      <div id="upFileList" class="info" style="margin-top:6px">No files selected yet.</div>
+    </div>
+    <fieldset><legend>parts sheet auto-slice (when uploading 1 image)</legend>
+      <label><input id="upSliceSheet" type="checkbox" checked> auto-split transparent sheet into separate limb parts</label>
+      <div class="row">
+        <label class="inline">alpha min <input id="upAlpha" type="number" min="1" max="250" value="20" style="width:52px"></label>
+        <label class="inline">min area px² <input id="upMinArea" type="number" min="16" max="50000" value="120" style="width:68px"></label>
+      </div>
+    </fieldset>
+    <div class="modal-foot">
+      <small id="upStatus"></small>
+      <div>
+        <button id="upCancel" type="button">cancel</button>
+        <button id="upImport" type="button" class="accent" disabled>import model</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script type="module" src="src/ui/app.js"></script>
+</body>
+</html>
